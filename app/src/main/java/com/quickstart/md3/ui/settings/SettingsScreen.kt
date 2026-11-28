@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.quickstart.md3.BuildConfig
 import com.quickstart.md3.QuickStartApp
 import com.quickstart.md3.backtap.BackTapEngine
+import com.quickstart.md3.backtap.ForegroundAppDetector
 import com.quickstart.md3.data.*
 import com.quickstart.md3.service.FloatingBubbleService
 import com.quickstart.md3.service.QuickStartIconWidgetProvider
@@ -64,7 +65,8 @@ private enum class SettingsSubPage(val title: String) {
     POLYPHONE("自定义多音字字典"),
     VAULT("隐私应用与密码"),
     MENU_ITEMS("长按菜单管理"),
-    SEARCH_ENGINES("搜索引擎管理")
+    SEARCH_ENGINES("搜索引擎管理"),
+    BACK_TAP_DISABLED_APPS("双击背部禁用应用")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -242,6 +244,14 @@ fun SettingsScreen(
             SettingsSubPage.SEARCH_ENGINES -> SearchEnginesPage(
                 modifier = Modifier.padding(innerPadding),
                 settings = settings,
+                onUpdate = ::update,
+                onToast = ::toast
+            )
+            SettingsSubPage.BACK_TAP_DISABLED_APPS -> BackTapDisabledAppsPage(
+                modifier = Modifier.padding(innerPadding),
+                app = app,
+                settings = settings,
+                shizukuStatus = shizukuStatus,
                 onUpdate = ::update,
                 onToast = ::toast
             )
@@ -751,10 +761,14 @@ private fun SettingsHomeList(
             var isIgnoringBatteryOpt by remember {
                 mutableStateOf(powerManager?.isIgnoringBatteryOptimizations(ctx.packageName) == true)
             }
+            var hasUsageAccess by remember {
+                mutableStateOf(ForegroundAppDetector.hasUsageStatsPermission(ctx))
+            }
             val backTapState by BackTapEngine.runtimeState.collectAsStateWithLifecycle()
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                 canDrawOverlays = Settings.canDrawOverlays(ctx)
                 isIgnoringBatteryOpt = powerManager?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+                hasUsageAccess = ForegroundAppDetector.hasUsageStatsPermission(ctx)
             }
             SettingsCard {
                 NavRow(
@@ -962,6 +976,18 @@ private fun SettingsHomeList(
                         title = "开机 / 更新后自动恢复双击监听",
                         checked = settings.backTapBootStart,
                         onCheckedChange = { v -> onUpdate { it.copy(backTapBootStart = v) } }
+                    )
+                    val disabledCount = settings.backTapDisabledPackages.size
+                    val disabledSubtitle = when {
+                        disabledCount == 0 -> "未设置 · 在指定应用（如游戏、相机）内自动屏蔽双击唤起"
+                        hasUsageAccess -> "已禁用 $disabledCount 个应用 · 前台自动屏蔽已生效"
+                        else -> "已选 $disabledCount 个应用 · 需授予「使用情况访问权限」方可生效"
+                    }
+                    NavRow(
+                        icon = Icons.Rounded.AppBlocking,
+                        title = "禁用应用列表",
+                        subtitle = disabledSubtitle,
+                        onClick = { onNavigate(SettingsSubPage.BACK_TAP_DISABLED_APPS) }
                     )
                 }
                 NavRow(
@@ -1707,6 +1733,223 @@ private fun SearchEnginesPage(
                                 Icon(Icons.Rounded.DeleteOutline, "删除")
                             }
                         }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackTapDisabledAppsPage(
+    modifier: Modifier,
+    app: QuickStartApp,
+    settings: AppSettings,
+    shizukuStatus: ShizukuStatus,
+    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    onToast: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var hasUsageAccess by remember { mutableStateOf(ForegroundAppDetector.hasUsageStatsPermission(ctx)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasUsageAccess = ForegroundAppDetector.hasUsageStatsPermission(ctx)
+    }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var onlyDisabled by remember { mutableStateOf(false) }
+
+    val allApps by produceState<List<AppEntry>>(initialValue = emptyList()) {
+        val cached = withContext(Dispatchers.IO) { app.store.loadCachedApps() }
+        if (cached.isNotEmpty()) {
+            value = cached.distinctBy { it.packageName }
+        }
+        app.store.awaitLoaded()
+        val loaded = withContext(Dispatchers.IO) {
+            app.appRepo.loadApps(
+                customNames = app.store.customNames.value,
+                hiddenPackages = emptySet(),
+                polyphones = app.store.polyphones.value,
+                usageStats = app.store.usageStats.value,
+                showSelf = settings.showSelfApp,
+                showDualApps = false
+            )
+        }
+        value = loaded.distinctBy { it.packageName }
+    }
+
+    val disabledSet = settings.backTapDisabledPackages
+    val filteredApps = remember(allApps, disabledSet, searchQuery, onlyDisabled) {
+        val q = searchQuery.trim().lowercase()
+        allApps
+            .filter { entry ->
+                val isDisabled = entry.packageName in disabledSet
+                if (onlyDisabled && !isDisabled) return@filter false
+                if (q.isEmpty()) return@filter true
+                entry.displayName.lowercase().contains(q) ||
+                    entry.packageName.lowercase().contains(q) ||
+                    entry.pinyinFullList.any { it.contains(q) } ||
+                    entry.pinyinInitialsList.any { it.contains(q) }
+            }
+            .sortedWith(
+                compareByDescending<AppEntry> { it.packageName in disabledSet }
+                    .thenByDescending { it.launchCount }
+                    .thenBy { it.displayName.lowercase() }
+            )
+    }
+
+    Column(
+        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            color = if (hasUsageAccess) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.tertiaryContainer
+            },
+            contentColor = if (hasUsageAccess) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            },
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (hasUsageAccess) {
+                        "使用情况访问权限已就绪"
+                    } else {
+                        "需要「使用情况访问权限」以识别当前应用"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "仅在识别到双击背部瞬间按需查询前台应用，无需无障碍服务、不后台轮询，零额外耗电。",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (!hasUsageAccess) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { ForegroundAppDetector.openUsageAccessSettings(ctx) }) {
+                            Text("前往系统授权")
+                        }
+                        if (shizukuStatus == ShizukuStatus.READY) {
+                            FilledTonalButton(onClick = {
+                                scope.launch {
+                                    val res = ShizukuManager.execArgs(
+                                        "appops", "set", ctx.packageName, "GET_USAGE_STATS", "allow"
+                                    )
+                                    hasUsageAccess = ForegroundAppDetector.hasUsageStatsPermission(ctx)
+                                    res.onSuccess {
+                                        onToast(if (hasUsageAccess) "已通过 Shizuku 授权" else "命令已执行，请检查权限状态")
+                                    }.onFailure {
+                                        onToast("Shizuku 授权失败：${it.message}")
+                                    }
+                                }
+                            }) {
+                                Text("Shizuku 一键授权")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("搜索应用名称、拼音或包名") },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = if (searchQuery.isNotEmpty()) {
+                {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "清除")
+                    }
+                }
+            } else null,
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = !onlyDisabled,
+                onClick = { onlyDisabled = false },
+                label = { Text("全部 (${allApps.size})") }
+            )
+            FilterChip(
+                selected = onlyDisabled,
+                onClick = { onlyDisabled = true },
+                label = { Text("已禁用 (${disabledSet.size})") }
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            if (disabledSet.isNotEmpty()) {
+                TextButton(onClick = {
+                    onUpdate { it.copy(backTapDisabledPackages = emptySet()) }
+                    onToast("已清空禁用应用列表")
+                }) {
+                    Text("清空全部")
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(filteredApps, key = { it.packageName }) { entry ->
+                val isDisabled = entry.packageName in disabledSet
+                val iconBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = entry.packageName) {
+                    value = withContext(Dispatchers.IO) { app.appRepo.getAppIcon(entry.packageName) }
+                }
+                val toggle: (Boolean) -> Unit = { checked ->
+                    onUpdate { s ->
+                        val next = if (checked) {
+                            s.backTapDisabledPackages + entry.packageName
+                        } else {
+                            s.backTapDisabledPackages - entry.packageName
+                        }
+                        s.copy(backTapDisabledPackages = next)
+                    }
+                }
+                SettingsCard {
+                    ListItem(
+                        leadingContent = {
+                            if (iconBitmap != null) {
+                                Image(
+                                    bitmap = iconBitmap!!,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Android,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(38.dp)
+                                )
+                            }
+                        },
+                        headlineContent = {
+                            Text(entry.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        supportingContent = {
+                            Text(entry.packageName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        trailingContent = {
+                            Checkbox(
+                                checked = isDisabled,
+                                onCheckedChange = toggle
+                            )
+                        },
+                        modifier = Modifier.clickable { toggle(!isDisabled) },
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                     )
                 }
             }

@@ -360,6 +360,13 @@ class BackTapEngine(
             diag { "DoubleTap blocked: tableGate" }
             return
         }
+        if (s.backTapDisabledPackages.isNotEmpty()) {
+            val fgPkg = ForegroundAppDetector.getForegroundPackage(appContext, s.backTapDisabledPackages)
+            if (fgPkg != null && fgPkg in s.backTapDisabledPackages) {
+                diag { "DoubleTap blocked: disabledApp=$fgPkg" }
+                return
+            }
+        }
         if (s.backTapPocketGate && isPocketBlocked()) {
             diag { "DoubleTap blocked: pocketGate" }
             return

@@ -383,6 +383,7 @@ data class AppSettings(
     val backTapPauseInBatterySaver: Boolean = true,
     val backTapTableGate: Boolean = false,
     val backTapLowPowerDelegate: Boolean = false,
+    val backTapDisabledPackages: Set<String> = emptySet(),
 
     // Privacy Vault
     val vaultPasswordHash: String = "",
