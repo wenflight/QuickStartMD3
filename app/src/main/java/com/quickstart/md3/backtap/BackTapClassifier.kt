@@ -8,6 +8,7 @@ import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.nnapi.NnApiDelegate
 import java.io.FileInputStream
 import java.nio.channels.FileChannel
+import kotlin.math.exp
 
 data class TapPrediction(
     val classIndex: Int,
@@ -17,7 +18,7 @@ data class TapPrediction(
 
 interface TapClassifier {
     fun predict(features: FloatArray): TapPrediction =
-        TapPrediction(classIndex = predictClass(features))
+        TapPrediction(classIndex = predictClass(features), topScore = 1f, backScore = 1f)
 
     fun predictClass(features: FloatArray): Int
     fun close()
@@ -44,6 +45,7 @@ class TfliteBackTapClassifier(
     private val samsungInput: Array<FloatArray>? =
         if (isSamsung) Array(SAMSUNG_FEATURES) { FloatArray(1) } else null
     private val outputBuffer = Array(1) { FloatArray(numClasses) }
+    private val probBuffer = FloatArray(numClasses)
 
     init {
         interpreter = createInterpreter(context, useLowPowerDelegate)
@@ -119,7 +121,8 @@ class TfliteBackTapClassifier(
 
         return runCatching {
             interp.run(inputObj, outputBuffer)
-            val probs = outputBuffer[0]
+            val raw = outputBuffer[0]
+            val probs = normalizeProbabilities(raw)
             var bestIdx = 0
             var bestVal = probs[0]
             for (i in 1 until numClasses) {
@@ -136,6 +139,38 @@ class TfliteBackTapClassifier(
         }.onFailure {
             if (BuildConfig.DEBUG) Log.d(DIAG_TAG, "Inference failed for $assetPath", it)
         }.getOrDefault(TapPrediction(-1))
+    }
+
+    private fun normalizeProbabilities(raw: FloatArray): FloatArray {
+        var sum = 0f
+        var allInUnitRange = true
+        var maxLogit = raw[0]
+        for (i in 0 until numClasses) {
+            val v = raw[i]
+            if (v < 0f || v > 1f) {
+                allInUnitRange = false
+            }
+            if (v > maxLogit) {
+                maxLogit = v
+            }
+            sum += v
+        }
+        if (allInUnitRange && sum in 0.95f..1.05f) {
+            return raw
+        }
+        var expSum = 0.0
+        for (i in 0 until numClasses) {
+            val e = exp((raw[i] - maxLogit).toDouble()).toFloat()
+            probBuffer[i] = e
+            expSum += e.toDouble()
+        }
+        if (expSum > 0.0) {
+            val invSum = (1.0 / expSum).toFloat()
+            for (i in 0 until numClasses) {
+                probBuffer[i] *= invSum
+            }
+        }
+        return probBuffer
     }
 
     override fun predictClass(features: FloatArray): Int = predict(features).classIndex

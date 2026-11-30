@@ -64,6 +64,7 @@ class BackTapDetector(
     private var wasPeakApproaching = true
 
     private var lastFlatCheckNs = 0L
+    private var minTapConfidence: Float = CONFIDENCE_THRESHOLDS[DEFAULT_SENSITIVITY_LEVEL]
     @Volatile
     override var isFlatOnTable: Boolean = false
         private set
@@ -82,12 +83,14 @@ class BackTapDetector(
         highpassKey.setPara(0.2f)
         peakDetectorPositive.setWindowSize(PEAK_WINDOW_SIZE)
         peakDetectorPositive.setMinNoiseTolerate(SENSITIVITY_VALUES[idx])
+        minTapConfidence = CONFIDENCE_THRESHOLDS[idx]
         reset()
     }
 
     override fun setSensitivity(sensitivityLevel: Int) {
         val idx = sensitivityLevel.coerceIn(0, SENSITIVITY_VALUES.lastIndex)
         peakDetectorPositive.setMinNoiseTolerate(SENSITIVITY_VALUES[idx])
+        minTapConfidence = CONFIDENCE_THRESHOLDS[idx]
     }
 
     fun replaceClassifier(newClassifier: TapClassifier) {
@@ -162,7 +165,7 @@ class BackTapDetector(
             while (resampleAcc.update(x, y, z, timestampNs)) {
                 processAccAndKeySignal()
                 val pred = recognizeTapML()
-                if (pred.classIndex == TAP_CLASS_BACK) {
+                if (pred.classIndex == TAP_CLASS_BACK && pred.backScore >= minTapConfidence) {
                     backTapTimestamps.addLast(timestampNs)
                     onDiagLog?.invoke("BackTap recorded (acc) queue=${backTapTimestamps.size}")
                 }
@@ -172,7 +175,7 @@ class BackTapDetector(
                 processGyro()
             }
             val pred = recognizeTapML()
-            if (pred.classIndex == TAP_CLASS_BACK) {
+            if (pred.classIndex == TAP_CLASS_BACK && pred.backScore >= minTapConfidence) {
                 backTapTimestamps.addLast(timestampNs)
                 onDiagLog?.invoke("BackTap recorded (gyro) queue=${backTapTimestamps.size}")
             }
@@ -196,7 +199,7 @@ class BackTapDetector(
         if (norm < 1e-3f) return
         val cosZ = (z / norm).coerceIn(-1f, 1f)
         val inclination = Math.toDegrees(acos(cosZ.toDouble())).roundToInt()
-        isFlatOnTable = inclination < 22 || inclination > 158
+        isFlatOnTable = inclination < FLAT_ANGLE_DEG || inclination > 180 - FLAT_ANGLE_DEG
     }
 
     private fun processAccAndKeySignal() {
@@ -309,13 +312,13 @@ class BackTapDetector(
     }
 
     companion object {
-        const val DEFAULT_SENSITIVITY_LEVEL = 6
+        const val DEFAULT_SENSITIVITY_LEVEL = 5
         const val SIZE_WINDOW_NS = 160_000_000L
         const val SAMPLING_INTERVAL_NS = 2_500_000L
         const val SIZE_FEATURE_WINDOW = 50
         const val NUMBER_FEATURE = 300
         const val FRAME_ALIGN_PEAK = 12
-        const val MIN_TIME_GAP_NS = 100_000_000L
+        const val MIN_TIME_GAP_NS = 120_000_000L
         const val MAX_TIME_GAP_NS = 500_000_000L
         const val GYRO_SCALE = 10.0f
         const val TAP_CLASS_BACK = 1
@@ -325,10 +328,15 @@ class BackTapDetector(
         private const val PEAK_WINDOW_SIZE = 64
         private const val RESUME_GAP_RESET_NS = 500_000_000L
         private const val DRIFT_RESET_NS = 100_000_000L
-        private const val FLAT_CHECK_INTERVAL_NS = 500_000_000L
+        private const val FLAT_CHECK_INTERVAL_NS = 200_000_000L
+        private const val FLAT_ANGLE_DEG = 18
 
         val SENSITIVITY_VALUES = floatArrayOf(
-            0.75f, 0.53f, 0.40f, 0.25f, 0.10f, 0.05f, 0.04f, 0.03f, 0.02f, 0.01f, 0.0f
+            0.85f, 0.65f, 0.50f, 0.38f, 0.28f, 0.20f, 0.14f, 0.10f, 0.06f, 0.03f, 0.01f
+        )
+
+        val CONFIDENCE_THRESHOLDS = floatArrayOf(
+            0.95f, 0.92f, 0.88f, 0.84f, 0.80f, 0.75f, 0.68f, 0.60f, 0.52f, 0.45f, 0.38f
         )
     }
 }

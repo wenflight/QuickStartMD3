@@ -120,6 +120,13 @@ class DataStoreRepository(context: Context) {
                 backTapModel = BackTapModel.SAMSUNG
             )
         }
+        if (s.settingsVersion < 8) {
+            s = s.copy(
+                settingsVersion = 8,
+                backTapTableGate = true,
+                backTapSensitivity = if (s.backTapSensitivity == 6) 5 else s.backTapSensitivity
+            )
+        }
         return s
     }
 

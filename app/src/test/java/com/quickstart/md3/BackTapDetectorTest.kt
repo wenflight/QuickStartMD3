@@ -5,6 +5,7 @@ import com.quickstart.md3.backtap.BackTapDetector
 import com.quickstart.md3.backtap.FloatRingBuffer
 import com.quickstart.md3.backtap.SamsungBackTapDetector
 import com.quickstart.md3.backtap.TapClassifier
+import com.quickstart.md3.backtap.TapPrediction
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -178,5 +179,246 @@ class BackTapDetectorTest {
         assertTrue(feedSingleTapAndDrain())
         assertEquals(2, predictCount)
         assertFalse(detector.isFlatOnTable)
+    }
+
+    @Test
+    fun samsungDetectorRejectsWeakDeskVibrationsAndHonorsSensitivity() {
+        var predictCount = 0
+        val fakeClassifier = object : TapClassifier {
+            override fun predictClass(features: FloatArray): Int {
+                predictCount++
+                return SamsungBackTapDetector.TAP_CLASS_SAMSUNG
+            }
+
+            override fun close() = Unit
+        }
+
+        val detector = SamsungBackTapDetector(fakeClassifier, sensitivityLevel = 5)
+        var ts = 1_000_000_000L
+        val stepNs = 2_500_000L
+
+        fun feedIdle(samples: Int): Boolean {
+            var hit = false
+            repeat(samples) {
+                if (detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 0.1f, 9.8f, 0.5f, ts)) {
+                    hit = true
+                }
+                ts += stepNs
+            }
+            return hit
+        }
+
+        fun feedPulse(dz: Float): Boolean {
+            var hit = false
+            val wave = floatArrayOf(0f, dz * 0.5f, dz, dz * 0.45f, 0f, 0f)
+            for (v in wave) {
+                if (detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 0.1f, 9.8f, 0.5f + v, ts)) {
+                    hit = true
+                }
+                ts += stepNs
+            }
+            if (feedIdle(32)) hit = true
+            return hit
+        }
+
+        feedIdle(420)
+
+        // Weak desk/keyboard vibrations (dz = 0.8f) should not even invoke ML or trigger at level 5.
+        assertFalse(feedPulse(0.8f))
+        feedIdle(50)
+        assertFalse(feedPulse(0.8f))
+        assertEquals(0, predictCount)
+
+        // Moderate tap (dz = 6.0f) triggers at default level 5.
+        feedIdle(80)
+        assertFalse(feedPulse(6.0f))
+        feedIdle(50)
+        assertTrue(feedPulse(6.0f))
+        assertEquals(2, predictCount)
+
+        // Same moderate tap is rejected at strictest level 0.
+        detector.setSensitivity(0)
+        predictCount = 0
+        feedIdle(120)
+        assertFalse(feedPulse(6.0f))
+        feedIdle(50)
+        assertFalse(feedPulse(6.0f))
+        assertEquals(0, predictCount)
+    }
+
+    @Test
+    fun samsungDetectorRejectsLowConfidencePrediction() {
+        var score = 0.50f
+        val fakeClassifier = object : TapClassifier {
+            override fun predict(features: FloatArray): TapPrediction = TapPrediction(
+                classIndex = SamsungBackTapDetector.TAP_CLASS_SAMSUNG,
+                topScore = score,
+                backScore = score
+            )
+
+            override fun predictClass(features: FloatArray): Int = SamsungBackTapDetector.TAP_CLASS_SAMSUNG
+            override fun close() = Unit
+        }
+
+        val detector = SamsungBackTapDetector(fakeClassifier, sensitivityLevel = 5)
+        var ts = 1_000_000_000L
+        val stepNs = 2_500_000L
+
+        fun feedIdle(samples: Int): Boolean {
+            var hit = false
+            repeat(samples) {
+                if (detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 0.1f, 9.8f, 0.5f, ts)) {
+                    hit = true
+                }
+                ts += stepNs
+            }
+            return hit
+        }
+
+        fun feedStrongTap(): Boolean {
+            var hit = false
+            val wave = floatArrayOf(0f, 3.0f, 7.5f, 3.5f, 0f, -2.0f, 0f)
+            for (dz in wave) {
+                if (detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 0.1f, 9.8f, 0.5f + dz, ts)) {
+                    hit = true
+                }
+                ts += stepNs
+            }
+            if (feedIdle(32)) hit = true
+            return hit
+        }
+
+        feedIdle(420)
+
+        // 0.50 confidence < 0.70 threshold at level 5 -> rejected.
+        assertFalse(feedStrongTap())
+        feedIdle(50)
+        assertFalse(feedStrongTap())
+
+        // Raising sensitivity to 10 (minTapConfidence = 0.35) accepts 0.50 confidence.
+        detector.setSensitivity(10)
+        feedIdle(120)
+        assertFalse(feedStrongTap())
+        feedIdle(50)
+        assertTrue(feedStrongTap())
+    }
+
+    @Test
+    fun samsungDetectorDetectsFlatOnTableImmediatelyAndUpTo18Degrees() {
+        val dummyClassifier = object : TapClassifier {
+            override fun predictClass(features: FloatArray): Int = SamsungBackTapDetector.TAP_CLASS_SAMSUNG
+            override fun close() = Unit
+        }
+        val detector = SamsungBackTapDetector(dummyClassifier)
+        var ts = 1_000_000_000L
+        val stepNs = 2_500_000L
+
+        // ~11.8 degrees tilt (e.g., phone with camera bump resting on desk).
+        repeat(10) {
+            detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 2.0f, 0f, 9.6f, ts)
+            ts += stepNs
+        }
+        assertTrue(detector.isFlatOnTable)
+
+        // Upright held in hand quickly clears flat state.
+        repeat(100) {
+            detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 0.1f, 9.8f, 0.5f, ts)
+            ts += stepNs
+        }
+        assertFalse(detector.isFlatOnTable)
+    }
+
+    @Test
+    fun samsungDetectorRejectsWildlyMismatchedTapAmplitudes() {
+        val fakeClassifier = object : TapClassifier {
+            override fun predictClass(features: FloatArray): Int = SamsungBackTapDetector.TAP_CLASS_SAMSUNG
+            override fun close() = Unit
+        }
+        val detector = SamsungBackTapDetector(fakeClassifier, sensitivityLevel = 8)
+        var ts = 1_000_000_000L
+        val stepNs = 2_500_000L
+
+        fun feedIdle(samples: Int): Boolean {
+            var hit = false
+            repeat(samples) {
+                if (detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 0.1f, 9.8f, 0.5f, ts)) {
+                    hit = true
+                }
+                ts += stepNs
+            }
+            return hit
+        }
+
+        fun feedPulse(dz: Float): Boolean {
+            var hit = false
+            val wave = floatArrayOf(0f, dz * 0.5f, dz, dz * 0.45f, 0f, 0f)
+            for (v in wave) {
+                if (detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 0.1f, 9.8f, 0.5f + v, ts)) {
+                    hit = true
+                }
+                ts += stepNs
+            }
+            if (feedIdle(32)) hit = true
+            return hit
+        }
+
+        feedIdle(420)
+        assertFalse(feedPulse(3.0f))
+        feedIdle(50)
+        // 6x stronger spike paired with small bump should be rejected by amplitude ratio guard.
+        assertFalse(feedPulse(18.0f))
+    }
+
+    @Test
+    fun columbusDetectorRejectsLowConfidencePrediction() {
+        var score = 0.50f
+        val fakeClassifier = object : TapClassifier {
+            override fun predict(features: FloatArray): TapPrediction = TapPrediction(
+                classIndex = BackTapDetector.TAP_CLASS_BACK,
+                topScore = score,
+                backScore = score
+            )
+
+            override fun predictClass(features: FloatArray): Int = BackTapDetector.TAP_CLASS_BACK
+            override fun close() = Unit
+        }
+
+        val detector = BackTapDetector(fakeClassifier)
+        detector.configure(sensitivityLevel = 5)
+        var ts = 1_000_000_000L
+        val stepNs = 2_500_000L
+
+        fun feedIdle(samples: Int): Boolean {
+            var triggered = false
+            repeat(samples) {
+                if (detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 0f, 0f, 9.8f, ts)) triggered = true
+                if (detector.onSensorSample(Sensor.TYPE_GYROSCOPE, 0f, 0f, 0f, ts)) triggered = true
+                ts += stepNs
+            }
+            return triggered
+        }
+
+        fun feedTap(zSpike: Float): Boolean {
+            var triggered = false
+            val wave = floatArrayOf(0f, zSpike, zSpike * 1.5f, zSpike * 0.4f, 0f, 0f)
+            for (v in wave) {
+                if (detector.onSensorSample(Sensor.TYPE_ACCELEROMETER, 0f, 0f, 9.8f + v, ts)) triggered = true
+                if (detector.onSensorSample(Sensor.TYPE_GYROSCOPE, 0.2f, 0.2f, 0.2f, ts)) triggered = true
+                ts += stepNs
+            }
+            if (feedIdle(60)) triggered = true
+            return triggered
+        }
+
+        feedIdle(80)
+        assertFalse(feedTap(8.0f))
+        feedIdle(22)
+        assertFalse(feedTap(8.0f))
+
+        score = 0.95f
+        feedIdle(120)
+        assertFalse(feedTap(8.0f))
+        feedIdle(22)
+        assertTrue(feedTap(8.0f))
     }
 }

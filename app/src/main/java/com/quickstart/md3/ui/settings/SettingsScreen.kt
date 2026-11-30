@@ -910,10 +910,18 @@ private fun SettingsHomeList(
                     }
                 )
                 if (settings.backTapEnabled) {
+                    val tierLabel = when (settings.backTapSensitivity) {
+                        in 0..2 -> "防误触优先（需较用力）"
+                        in 3..4 -> "偏稳防误触"
+                        in 5..6 -> "标准均衡"
+                        in 7..8 -> "轻触灵敏"
+                        else -> "极高灵敏（易误触）"
+                    }
                     SliderRow(
-                        title = "双击灵敏度 (${settings.backTapSensitivity}/10 · 数值越大越轻触即可触发)",
+                        title = "双击灵敏度 (${settings.backTapSensitivity}/10 · $tierLabel)",
                         value = settings.backTapSensitivity.toFloat(),
                         range = 0f..10f,
+                        steps = 9,
                         onChange = { v ->
                             onUpdate { it.copy(backTapSensitivity = v.roundToInt()) }
                         }
@@ -952,7 +960,7 @@ private fun SettingsHomeList(
                     )
                     SwitchRow(
                         title = "平放桌面时暂停",
-                        subtitle = "复用加速度计倾角判断，避免放在桌面误触",
+                        subtitle = "平放桌面（倾角 <18°）时自动屏蔽，防止敲键盘或桌面震动误触",
                         checked = settings.backTapTableGate,
                         onCheckedChange = { v -> onUpdate { it.copy(backTapTableGate = v) } }
                     )
@@ -2021,10 +2029,11 @@ private fun SliderRow(
     title: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
+    steps: Int = 0,
     onChange: (Float) -> Unit
 ) {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         Text(title, style = MaterialTheme.typography.bodyMedium)
-        Slider(value = value, onValueChange = onChange, valueRange = range)
+        Slider(value = value, onValueChange = onChange, valueRange = range, steps = steps)
     }
 }

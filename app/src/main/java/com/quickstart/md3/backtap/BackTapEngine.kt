@@ -465,7 +465,7 @@ class BackTapEngine(
         private const val TARGET_SAMPLING_PERIOD_US = 2500
         private const val FALLBACK_SAMPLING_PERIOD_US = 5000
         private const val FIFO_BATCH_LATENCY_US = 0
-        private const val TRIGGER_COOLDOWN_MS = 650L
+        private const val TRIGGER_COOLDOWN_MS = 800L
         private const val PROXIMITY_TIMEOUT_MS = 30L
         private const val LOCK_POLL_INTERVAL_MS = 1000L
         private const val USER_PRESENT_RECHECK_MS = 300L

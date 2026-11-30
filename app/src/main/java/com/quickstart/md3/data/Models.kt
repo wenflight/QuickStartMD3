@@ -285,7 +285,7 @@ data class AppSettings(
     val widgetShowLabel: Boolean = true,
 
     // Window
-    val settingsVersion: Int = 7,
+    val settingsVersion: Int = 8,
     val windowMode: WindowMode = WindowMode.BOTTOM_LARGE,
     val windowVerticalPosition: Float = 1.0f,
     val customWidthPercent: Int = 92,
@@ -374,14 +374,14 @@ data class AppSettings(
 
     // Double-Tap Back (Columbus / TapTap engine)
     val backTapEnabled: Boolean = false,
-    val backTapSensitivity: Int = 6,
+    val backTapSensitivity: Int = 5,
     val backTapModel: BackTapModel = BackTapModel.SAMSUNG,
     val backTapBootStart: Boolean = true,
     val backTapHapticEnabled: Boolean = true,
     val backTapPocketGate: Boolean = true,
     val backTapPauseOnLockScreen: Boolean = true,
     val backTapPauseInBatterySaver: Boolean = true,
-    val backTapTableGate: Boolean = false,
+    val backTapTableGate: Boolean = true,
     val backTapLowPowerDelegate: Boolean = false,
     val backTapDisabledPackages: Set<String> = emptySet(),
 
