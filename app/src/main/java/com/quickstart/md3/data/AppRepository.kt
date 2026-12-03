@@ -606,8 +606,20 @@ class AppRepository(
         appContext.startActivity(intent)
     }
 
+    fun resolvePackageForUri(uri: String): String {
+        val normalized = normalizeBookmarkUri(uri)
+        if (normalized.isBlank()) return ""
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized))
+            val ri = pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                ?: pm.queryIntentActivities(intent, PackageManager.MATCH_ALL).firstOrNull()
+            val pkg = ri?.activityInfo?.packageName.orEmpty()
+            if (pkg == "android" || pkg.contains("resolver", ignoreCase = true)) "" else pkg
+        }.getOrDefault("")
+    }
+
     fun openBookmark(url: String): Result<Unit> = runCatching {
-        val fixed = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+        val fixed = normalizeBookmarkUri(url)
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -705,6 +717,19 @@ class AppRepository(
     }
 
     companion object {
+        private val SCHEME_PREFIX_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://""")
+
+        fun normalizeBookmarkUri(url: String): String {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) return trimmed
+            val hasScheme = SCHEME_PREFIX_REGEX.containsMatchIn(trimmed) ||
+                trimmed.startsWith("mailto:", ignoreCase = true) ||
+                trimmed.startsWith("tel:", ignoreCase = true) ||
+                trimmed.startsWith("sms:", ignoreCase = true) ||
+                trimmed.startsWith("smsto:", ignoreCase = true)
+            return if (hasScheme) trimmed else "https://$trimmed"
+        }
+
         fun builtInQuickPresets(): List<SavedActivityItem> = listOf(
             SavedActivityItem(
                 id = "preset_wx_scan",

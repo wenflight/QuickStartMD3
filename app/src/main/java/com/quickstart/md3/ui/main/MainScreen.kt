@@ -70,6 +70,8 @@ fun MainScreen(
     var localVerticalPos by remember(s.windowVerticalPosition) {
         mutableFloatStateOf(s.windowVerticalPosition.coerceIn(0f, 1f))
     }
+    var showCustomUriDialog by remember { mutableStateOf(false) }
+    var editingUriShortcut by remember { mutableStateOf<SavedActivityItem?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -250,7 +252,15 @@ fun MainScreen(
                                         MainTabContent(
                                             state = state,
                                             settings = effectiveSettings,
-                                            vm = vm
+                                            vm = vm,
+                                            onAddCustomUri = {
+                                                editingUriShortcut = null
+                                                showCustomUriDialog = true
+                                            },
+                                            onEditCustomUri = { item ->
+                                                editingUriShortcut = item
+                                                showCustomUriDialog = true
+                                            }
                                         )
                                     }
                                 }
@@ -294,7 +304,15 @@ fun MainScreen(
                                 MainTabContent(
                                     state = state,
                                     settings = effectiveSettings,
-                                    vm = vm
+                                    vm = vm,
+                                    onAddCustomUri = {
+                                        editingUriShortcut = null
+                                        showCustomUriDialog = true
+                                    },
+                                    onEditCustomUri = { item ->
+                                        editingUriShortcut = item
+                                        showCustomUriDialog = true
+                                    }
                                 )
                             }
 
@@ -454,6 +472,22 @@ fun MainScreen(
             }
         )
     }
+
+    if (showCustomUriDialog) {
+        CustomUriShortcutDialog(
+            initial = editingUriShortcut,
+            allApps = state.allApps,
+            onDismiss = {
+                showCustomUriDialog = false
+                editingUriShortcut = null
+            },
+            onSave = { id, label, uri, pkg ->
+                vm.upsertCustomUriShortcut(id, label, uri, pkg)
+                showCustomUriDialog = false
+                editingUriShortcut = null
+            }
+        )
+    }
     }
 }
 
@@ -502,7 +536,9 @@ private fun HeaderSection(
 private fun MainTabContent(
     state: MainUiState,
     settings: AppSettings,
-    vm: MainViewModel
+    vm: MainViewModel,
+    onAddCustomUri: () -> Unit,
+    onEditCustomUri: (SavedActivityItem) -> Unit
 ) {
     when (state.activeTab) {
         MainTab.APPS -> AppsContentRegion(
@@ -541,6 +577,8 @@ private fun MainTabContent(
             saved = state.savedActivities,
             repo = vm.repo,
             onInvoke = vm::launchSavedItem,
+            onAddCustomUri = onAddCustomUri,
+            onEditCustomUri = onEditCustomUri,
             onDelete = vm::deleteSavedActivity
         )
         MainTab.BOOKMARKS -> BookmarksContentRegion(
@@ -1138,6 +1176,8 @@ private fun ShortcutsContentRegion(
     saved: List<SavedActivityItem>,
     repo: AppRepository,
     onInvoke: (SavedActivityItem) -> Unit,
+    onAddCustomUri: () -> Unit,
+    onEditCustomUri: (SavedActivityItem) -> Unit,
     onDelete: (String) -> Unit
 ) {
     LazyColumn(
@@ -1195,12 +1235,32 @@ private fun ShortcutsContentRegion(
             }
         }
         item {
-            Text("已收藏的快捷方式与活动 (${saved.size})", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "已收藏的快捷方式与活动 (${saved.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                FilledTonalButton(
+                    onClick = onAddCustomUri,
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("新增链接", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
         if (saved.isEmpty()) {
             item {
                 Text(
-                    "长按任意应用 -> 点击「快捷方式」或「浏览活动」，即可将常用功能收藏到这里。",
+                    "点击右上角「新增链接」添加自定义 URL Scheme / 网址，或长按任意应用 → 快捷方式 / 浏览活动收藏到这里。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1245,12 +1305,17 @@ private fun ShortcutsContentRegion(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
-                                item.activityName.ifBlank { item.shortcutData?.shortLabel ?: item.packageName },
+                                item.activityName.ifBlank { item.uri?.takeIf { it.isNotBlank() } ?: item.shortcutData?.shortLabel ?: item.packageName },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (item.type == TargetType.URI) {
+                            IconButton(onClick = { onEditCustomUri(item) }) {
+                                Icon(Icons.Rounded.Edit, contentDescription = "编辑")
+                            }
                         }
                         IconButton(onClick = { onDelete(item.id) }) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除")
@@ -1260,6 +1325,121 @@ private fun ShortcutsContentRegion(
             }
         }
     }
+}
+
+@Composable
+private fun CustomUriShortcutDialog(
+    initial: SavedActivityItem?,
+    allApps: List<AppEntry>,
+    onDismiss: () -> Unit,
+    onSave: (String?, String, String, String) -> Unit
+) {
+    var label by remember(initial) { mutableStateOf(initial?.label.orEmpty()) }
+    var uri by remember(initial) { mutableStateOf(initial?.uri.orEmpty()) }
+    var selectedPkg by remember(initial) { mutableStateOf(initial?.packageName.orEmpty()) }
+    var showAppPicker by remember { mutableStateOf(false) }
+    var appSearch by remember { mutableStateOf("") }
+
+    val selectedAppLabel = remember(selectedPkg, allApps) {
+        if (selectedPkg.isBlank()) "自动识别应用图标"
+        else allApps.firstOrNull { it.packageName == selectedPkg }?.displayName ?: selectedPkg
+    }
+
+    val uniqueApps = remember(allApps) { allApps.distinctBy { it.packageName } }
+    val filteredApps = remember(uniqueApps, appSearch) {
+        val q = appSearch.trim()
+        if (q.isEmpty()) uniqueApps.take(40)
+        else uniqueApps.filter {
+            it.displayName.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true)
+        }.take(40)
+    }
+
+    OverlaySafeDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "新增链接 / Scheme 快捷方式" else "编辑快捷方式") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("名称") },
+                    placeholder = { Text("如：钉钉打卡") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = uri,
+                    onValueChange = { uri = it },
+                    label = { Text("链接 / URL Scheme") },
+                    placeholder = { Text("如：dingtalk://... 或 https://...") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Surface(
+                    onClick = { showAppPicker = !showAppPicker },
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("关联应用图标（可选）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(selectedAppLabel, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(
+                            if (showAppPicker) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null
+                        )
+                    }
+                }
+                if (showAppPicker) {
+                    OutlinedTextField(
+                        value = appSearch,
+                        onValueChange = { appSearch = it },
+                        placeholder = { Text("搜索应用名称或包名...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(modifier = Modifier.heightIn(max = 160.dp)) {
+                        item(key = "auto") {
+                            ListItem(
+                                headlineContent = { Text("自动识别（默认）") },
+                                trailingContent = if (selectedPkg.isBlank()) { { Icon(Icons.Rounded.Check, null) } } else null,
+                                modifier = Modifier.clickable {
+                                    selectedPkg = ""
+                                    showAppPicker = false
+                                }
+                            )
+                        }
+                        items(filteredApps, key = { it.packageName }) { appEntry ->
+                            ListItem(
+                                headlineContent = { Text(appEntry.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = { Text(appEntry.packageName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                trailingContent = if (selectedPkg == appEntry.packageName) { { Icon(Icons.Rounded.Check, null) } } else null,
+                                modifier = Modifier.clickable {
+                                    selectedPkg = appEntry.packageName
+                                    showAppPicker = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = label.isNotBlank() && uri.isNotBlank(),
+                onClick = { onSave(initial?.id, label, uri, selectedPkg) }
+            ) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 @Composable
@@ -1317,14 +1497,20 @@ private fun BookmarksContentRegion(
 
     if (showDialog) {
         var title by remember { mutableStateOf(editing?.title.orEmpty()) }
-        var url by remember { mutableStateOf(editing?.url ?: "https://") }
+        var url by remember { mutableStateOf(editing?.url.orEmpty()) }
         OverlaySafeDialog(
             onDismissRequest = { showDialog = false },
             title = { Text(if (editing == null) "新增书签" else "编辑书签") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("标题") }, singleLine = true)
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("网址") }, singleLine = true)
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("网址 / URL Scheme") },
+                        placeholder = { Text("https://... 或 dingtalk://...") },
+                        singleLine = true
+                    )
                 }
             },
             confirmButton = {

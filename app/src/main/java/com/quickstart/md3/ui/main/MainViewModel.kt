@@ -703,7 +703,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (sc != null) ShizukuManager.launchShortcut(app, sc, rootFallback)
                     else Result.failure(IllegalStateException("快捷方式无效"))
                 }
-                TargetType.URI -> ShizukuManager.launchUri(key.targetValue, rootFallback)
+                TargetType.URI -> {
+                    val uri = AppRepository.normalizeBookmarkUri(key.targetValue)
+                    val shizukuRes = ShizukuManager.launchUri(uri, rootFallback)
+                    if (shizukuRes.isFailure) {
+                        runCatching {
+                            app.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            })
+                        }
+                    } else shizukuRes
+                }
             }
             if (res.isSuccess) {
                 if (settingsFlow.value.autoCloseOnLaunch) {
@@ -732,7 +742,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else Result.failure(IllegalStateException("快捷方式数据为空"))
                 }
                 TargetType.URI -> {
-                    val uri = item.uri.orEmpty()
+                    val uri = AppRepository.normalizeBookmarkUri(item.uri.orEmpty())
                     val shizukuRes = ShizukuManager.launchUri(uri, rootFallback)
                     if (shizukuRes.isFailure) {
                         runCatching {
@@ -925,6 +935,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { store.deleteSavedActivity(id) }
     }
 
+    fun upsertCustomUriShortcut(id: String?, label: String, uri: String, packageName: String) {
+        val trimmedLabel = label.trim()
+        val trimmedUri = uri.trim()
+        if (trimmedLabel.isBlank() || trimmedUri.isBlank()) return
+        viewModelScope.launch {
+            val normalizedUri = AppRepository.normalizeBookmarkUri(trimmedUri)
+            val resolvedPkg = packageName.trim().ifBlank { repo.resolvePackageForUri(normalizedUri) }
+            store.saveActivityItem(
+                SavedActivityItem(
+                    id = id ?: "uri_${UUID.randomUUID()}",
+                    label = trimmedLabel,
+                    packageName = resolvedPkg,
+                    activityName = "",
+                    type = TargetType.URI,
+                    shortcutData = null,
+                    uri = normalizedUri
+                )
+            )
+            showToast(if (id == null) "已添加到快捷栏" else "快捷方式已更新")
+        }
+    }
+
     fun renameApp(appEntry: AppEntry, newName: String) {
         viewModelScope.launch {
             store.setCustomName(appEntry.uniqueKey, newName)
@@ -1109,7 +1141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openBookmark(url: String) {
         repo.openBookmark(url)
             .onSuccess { _closeWindowEvent.tryEmit(Unit) }
-            .onFailure { showToast("打开网页失败") }
+            .onFailure { showToast("打开链接失败") }
     }
 
     fun callContact(phone: String) {
