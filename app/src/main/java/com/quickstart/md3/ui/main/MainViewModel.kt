@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
@@ -53,6 +54,7 @@ data class MainUiState(
     val t9QuickKeys: List<T9QuickKey> = emptyList(),
     val polyphones: List<PolyphoneEntry> = emptyList(),
     val selectedApp: AppEntry? = null,
+    val shortcutPopupApp: AppEntry? = null,
     val shortcutSheetApp: AppEntry? = null,
     val activitySheetApp: AppEntry? = null,
     val shortcutsLoading: Boolean = false,
@@ -86,7 +88,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedCollectionId = MutableStateFlow<String?>(null)
 
     private val _selectedApp = MutableStateFlow<AppEntry?>(null)
+    private val _shortcutPopupApp = MutableStateFlow<AppEntry?>(null)
     private val _shortcutSheetApp = MutableStateFlow<AppEntry?>(null)
+    private val shortcutCache = LruCache<String, List<AppShortcutItem>>(64)
     private val _activitySheetApp = MutableStateFlow<AppEntry?>(null)
     private val _shortcutsLoading = MutableStateFlow(false)
     private val _loadedShortcuts = MutableStateFlow<List<AppShortcutItem>>(emptyList())
@@ -132,6 +136,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private data class SheetInputs(
         val selectedApp: AppEntry?,
+        val shortcutPopupApp: AppEntry?,
         val shortcutApp: AppEntry?,
         val activityApp: AppEntry?,
         val shortcutsLoading: Boolean,
@@ -293,6 +298,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sheetFlow = combine(
         _selectedApp,
+        _shortcutPopupApp,
         _shortcutSheetApp,
         _activitySheetApp,
         _shortcutsLoading,
@@ -305,15 +311,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) { arr ->
         SheetInputs(
             selectedApp = arr[0] as AppEntry?,
-            shortcutApp = arr[1] as AppEntry?,
-            activityApp = arr[2] as AppEntry?,
-            shortcutsLoading = arr[3] as Boolean,
-            shortcuts = @Suppress("UNCHECKED_CAST") (arr[4] as List<AppShortcutItem>),
-            shortcutsError = arr[5] as String?,
-            activities = @Suppress("UNCHECKED_CAST") (arr[6] as List<ActivityEntry>),
-            showQuickMenu = arr[7] as Boolean,
-            showVaultPwd = arr[8] as Boolean,
-            toast = arr[9] as String?
+            shortcutPopupApp = arr[1] as AppEntry?,
+            shortcutApp = arr[2] as AppEntry?,
+            activityApp = arr[3] as AppEntry?,
+            shortcutsLoading = arr[4] as Boolean,
+            shortcuts = @Suppress("UNCHECKED_CAST") (arr[5] as List<AppShortcutItem>),
+            shortcutsError = arr[6] as String?,
+            activities = @Suppress("UNCHECKED_CAST") (arr[7] as List<ActivityEntry>),
+            showQuickMenu = arr[8] as Boolean,
+            showVaultPwd = arr[9] as Boolean,
+            toast = arr[10] as String?
         )
     }
 
@@ -350,6 +357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             t9QuickKeys = rp.t9Keys,
             polyphones = rp.polyphones,
             selectedApp = sh.selectedApp,
+            shortcutPopupApp = sh.shortcutPopupApp,
             shortcutSheetApp = sh.shortcutApp,
             activitySheetApp = sh.activityApp,
             shortcutsLoading = sh.shortcutsLoading,
@@ -427,7 +435,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            app.packageChangedFlow.collectLatest {
+            app.packageChangedFlow.collectLatest { changedPkg ->
+                shortcutCache.remove(changedPkg)
                 delay(500L)
                 store.awaitLoaded()
                 val s = settingsFlow.value
@@ -448,6 +457,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshApps() {
         viewModelScope.launch {
             repo.clearIconCache()
+            shortcutCache.evictAll()
             val names = store.customNames.value
             val hidden = store.hiddenPackages.value
             val poly = store.polyphones.value
@@ -762,6 +772,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectAppForSheet(appEntry: AppEntry?) {
+        if (appEntry != null) _shortcutPopupApp.value = null
         _selectedApp.value = appEntry
     }
 
@@ -831,19 +842,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openShortcutPopup(appEntry: AppEntry) {
+        _selectedApp.value = null
+        _shortcutSheetApp.value = null
+        _activitySheetApp.value = null
+        _shortcutPopupApp.value = appEntry
+        loadShortcutsForApp(appEntry)
+    }
+
+    fun closeShortcutPopup() {
+        _shortcutPopupApp.value = null
+    }
+
     fun openShortcutsSheet(appEntry: AppEntry) {
         _selectedApp.value = null
+        _shortcutPopupApp.value = null
         _shortcutSheetApp.value = appEntry
-        _shortcutsLoading.value = true
+        loadShortcutsForApp(appEntry)
+    }
+
+    private fun loadShortcutsForApp(appEntry: AppEntry) {
+        val cached = shortcutCache.get(appEntry.packageName)
         _shortcutsError.value = null
-        _loadedShortcuts.value = emptyList()
+        if (cached != null) {
+            _loadedShortcuts.value = cached
+            _shortcutsLoading.value = false
+        } else {
+            _loadedShortcuts.value = emptyList()
+            _shortcutsLoading.value = true
+        }
         viewModelScope.launch {
             val res = ShizukuManager.getAppShortcuts(appEntry.packageName, appEntry.displayName)
-            _shortcutsLoading.value = false
+            val stillRelevant = _shortcutPopupApp.value?.packageName == appEntry.packageName ||
+                _shortcutSheetApp.value?.packageName == appEntry.packageName
             res.onSuccess { list ->
-                _loadedShortcuts.value = list
+                shortcutCache.put(appEntry.packageName, list)
+                if (stillRelevant) {
+                    _loadedShortcuts.value = list
+                    _shortcutsLoading.value = false
+                    _shortcutsError.value = null
+                }
             }.onFailure { err ->
-                _shortcutsError.value = err.message ?: "获取快捷方式失败"
+                if (stillRelevant) {
+                    _shortcutsLoading.value = false
+                    if (cached == null) {
+                        _shortcutsError.value = err.message ?: "获取快捷方式失败"
+                    }
+                }
             }
         }
     }
@@ -857,6 +902,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = ShizukuManager.launchShortcut(app, shortcut, settingsFlow.value.rootFallbackEnabled)
             if (res.isSuccess) {
                 _shortcutSheetApp.value = null
+                _shortcutPopupApp.value = null
                 if (settingsFlow.value.autoCloseOnLaunch) _closeWindowEvent.tryEmit(Unit)
             } else {
                 showToast(res.exceptionOrNull()?.message ?: "调用快捷方式失败")
@@ -881,6 +927,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openActivitiesSheet(appEntry: AppEntry) {
         _selectedApp.value = null
+        _shortcutPopupApp.value = null
         _activitySheetApp.value = appEntry
         _loadedActivities.value = emptyList()
         viewModelScope.launch {
@@ -1167,6 +1214,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetForReopen(initialSearchMode: SearchMode? = null, initialTab: MainTab? = null) {
         _query.value = ""
         _selectedApp.value = null
+        _shortcutPopupApp.value = null
         _shortcutSheetApp.value = null
         _activitySheetApp.value = null
         _showQuickMenu.value = false

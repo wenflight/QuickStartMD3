@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,13 +38,21 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -72,8 +81,14 @@ fun MainScreen(
     }
     var showCustomUriDialog by remember { mutableStateOf(false) }
     var editingUriShortcut by remember { mutableStateOf<SavedActivityItem?>(null) }
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    var shortcutPopupAnchor by remember { mutableStateOf<Rect?>(null) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { rootOrigin = it.positionInRoot() }
+    ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenMaxHeight = maxHeight
         val isSmallWindow = isInMultiWindowMode || (maxWidth < 360.dp && screenMaxHeight < 640.dp)
@@ -253,6 +268,10 @@ fun MainScreen(
                                             state = state,
                                             settings = effectiveSettings,
                                             vm = vm,
+                                            onAppSwipeShortcuts = { app, rect ->
+                                                shortcutPopupAnchor = rect
+                                                vm.openShortcutPopup(app)
+                                            },
                                             onAddCustomUri = {
                                                 editingUriShortcut = null
                                                 showCustomUriDialog = true
@@ -305,6 +324,10 @@ fun MainScreen(
                                     state = state,
                                     settings = effectiveSettings,
                                     vm = vm,
+                                    onAppSwipeShortcuts = { app, rect ->
+                                        shortcutPopupAnchor = rect
+                                        vm.openShortcutPopup(app)
+                                    },
                                     onAddCustomUri = {
                                         editingUriShortcut = null
                                         showCustomUriDialog = true
@@ -334,6 +357,26 @@ fun MainScreen(
                 }
             }
         }
+    }
+
+    state.shortcutPopupApp?.let { popupApp ->
+        AppShortcutPopup(
+            app = popupApp,
+            anchorRect = shortcutPopupAnchor,
+            rootOrigin = rootOrigin,
+            repo = vm.repo,
+            iconPackPackage = s.iconPackPackage,
+            loading = state.shortcutsLoading,
+            shortcuts = state.loadedShortcuts,
+            error = state.shortcutsError,
+            onDismiss = vm::closeShortcutPopup,
+            onInvoke = vm::invokeShortcut,
+            onSaveFavorite = vm::saveShortcutToFavorites,
+            onBindT9 = vm::bindShortcutToT9Key,
+            onOpenManage = vm::selectAppForSheet,
+            onOpenFullSheet = vm::openShortcutsSheet,
+            onOpenActivities = vm::openActivitiesSheet
+        )
     }
 
     // Bottom Sheets & Dialogs
@@ -537,6 +580,7 @@ private fun MainTabContent(
     state: MainUiState,
     settings: AppSettings,
     vm: MainViewModel,
+    onAppSwipeShortcuts: (AppEntry, Rect) -> Unit,
     onAddCustomUri: () -> Unit,
     onEditCustomUri: (SavedActivityItem) -> Unit
 ) {
@@ -554,6 +598,7 @@ private fun MainTabContent(
             repo = vm.repo,
             onAppClick = vm::launchApp,
             onAppLongClick = vm::selectAppForSheet,
+            onAppSwipeShortcuts = onAppSwipeShortcuts,
             onCopyMath = { res -> vm.copyText(res, "已复制计算结果：$res") },
             onInvokeShortcut = vm::launchSavedItem,
             onOpenBookmark = vm::openBookmark,
@@ -570,7 +615,8 @@ private fun MainTabContent(
             onFreezeCollection = vm::freezeCollection,
             onForceStopCollection = vm::forceStopCollection,
             onAppClick = vm::launchApp,
-            onAppLongClick = vm::selectAppForSheet
+            onAppLongClick = vm::selectAppForSheet,
+            onAppSwipeShortcuts = onAppSwipeShortcuts
         )
         MainTab.SHORTCUTS -> ShortcutsContentRegion(
             presets = state.quickPresets,
@@ -662,6 +708,7 @@ private fun AppsContentRegion(
     repo: AppRepository,
     onAppClick: (AppEntry) -> Unit,
     onAppLongClick: (AppEntry) -> Unit,
+    onAppSwipeShortcuts: (AppEntry, Rect) -> Unit = { _, _ -> },
     onCopyMath: (String) -> Unit = {},
     onInvokeShortcut: (SavedActivityItem) -> Unit = {},
     onOpenBookmark: (String) -> Unit = {},
@@ -837,7 +884,8 @@ private fun AppsContentRegion(
                         settings = settings,
                         repo = repo,
                         onClick = { onAppClick(app) },
-                        onLongClick = { onAppLongClick(app) }
+                        onLongClick = { onAppLongClick(app) },
+                        onSwipeShortcuts = { rect -> onAppSwipeShortcuts(app, rect) }
                     )
                 }
             }
@@ -862,7 +910,8 @@ private fun AppsContentRegion(
                         settings = settings,
                         repo = repo,
                         onClick = { onAppClick(app) },
-                        onLongClick = { onAppLongClick(app) }
+                        onLongClick = { onAppLongClick(app) },
+                        onSwipeShortcuts = { rect -> onAppSwipeShortcuts(app, rect) }
                     )
                 }
             }
@@ -901,6 +950,45 @@ private fun rememberAppIcon(
     return icon
 }
 
+@Composable
+private fun Modifier.swipeForShortcuts(
+    onSwipeTriggered: (Rect) -> Unit
+): Modifier {
+    var itemBounds by remember { mutableStateOf<Rect?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val thresholdPx = with(density) { 28.dp.toPx() }
+    val maxOffsetPx = with(density) { 10.dp.toPx() }
+    val latestCallback by rememberUpdatedState(onSwipeTriggered)
+
+    return this
+        .onGloballyPositioned { itemBounds = it.boundsInRoot() }
+        .graphicsLayer { translationX = dragOffsetX }
+        .pointerInput(thresholdPx) {
+            var totalDx = 0f
+            var fired = false
+            detectHorizontalDragGestures(
+                onDragStart = {
+                    totalDx = 0f
+                    fired = false
+                },
+                onHorizontalDrag = { _, dragAmount ->
+                    totalDx += dragAmount
+                    dragOffsetX = (totalDx * 0.35f).coerceIn(-maxOffsetPx, maxOffsetPx)
+                    if (!fired && kotlin.math.abs(totalDx) >= thresholdPx) {
+                        fired = true
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        dragOffsetX = 0f
+                        latestCallback(itemBounds ?: Rect.Zero)
+                    }
+                },
+                onDragEnd = { dragOffsetX = 0f },
+                onDragCancel = { dragOffsetX = 0f }
+            )
+        }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AppGridCell(
@@ -910,7 +998,8 @@ private fun AppGridCell(
     settings: AppSettings,
     repo: AppRepository,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onSwipeShortcuts: (Rect) -> Unit
 ) {
     val icon = rememberAppIcon(
         repo = repo,
@@ -926,6 +1015,7 @@ private fun AppGridCell(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .swipeForShortcuts(onSwipeShortcuts)
             .clip(ItemCardShape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),
@@ -1024,7 +1114,8 @@ private fun AppListRow(
     settings: AppSettings,
     repo: AppRepository,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onSwipeShortcuts: (Rect) -> Unit
 ) {
     val icon = rememberAppIcon(
         repo = repo,
@@ -1038,6 +1129,7 @@ private fun AppListRow(
         shape = ItemCardShape,
         modifier = Modifier
             .fillMaxWidth()
+            .swipeForShortcuts(onSwipeShortcuts)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Row(
@@ -1094,7 +1186,8 @@ private fun CollectionsContentRegion(
     onFreezeCollection: (AppCollection) -> Unit,
     onForceStopCollection: (AppCollection) -> Unit,
     onAppClick: (AppEntry) -> Unit,
-    onAppLongClick: (AppEntry) -> Unit
+    onAppLongClick: (AppEntry) -> Unit,
+    onAppSwipeShortcuts: (AppEntry, Rect) -> Unit = { _, _ -> }
 ) {
     var showNewDialog by remember { mutableStateOf(false) }
     val activeCol = collections.firstOrNull { it.id == selectedCollectionId }
@@ -1144,7 +1237,8 @@ private fun CollectionsContentRegion(
                 pullDownActive = false,
                 repo = repo,
                 onAppClick = onAppClick,
-                onAppLongClick = onAppLongClick
+                onAppLongClick = onAppLongClick,
+                onAppSwipeShortcuts = onAppSwipeShortcuts
             )
         }
     }
