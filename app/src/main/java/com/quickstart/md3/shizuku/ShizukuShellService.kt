@@ -48,11 +48,11 @@ class ShizukuShellService : IShizukuShellService.Stub() {
 
             val callingPkg = "com.android.shell"
             val candidates = service.javaClass.methods.filter { it.name == "startShortcut" }
-            val result = invokeStartShortcutMethod(service, candidates, callingPkg, packageName, shortcutId, userId)
-            if (result == true || result == Unit) {
+            val ok = invokeStartShortcutMethod(service, candidates, callingPkg, packageName, shortcutId, userId)
+            if (ok) {
                 arrayOf("0", "ok", "")
             } else {
-                arrayOf("-1", "", "ILauncherApps.startShortcut returned $result")
+                arrayOf("-1", "", "ILauncherApps.startShortcut returned false")
             }
         } catch (ite: InvocationTargetException) {
             val cause = ite.cause ?: ite
@@ -69,7 +69,7 @@ class ShizukuShellService : IShizukuShellService.Stub() {
         pkg: String,
         shortcutId: String,
         userId: Int
-    ): Any? {
+    ): Boolean {
         for (m in methods) {
             val p = m.parameterTypes
             // Android 11-17: (String callingPkg, String pkg, String featureId, String id, Rect, Bundle, int userId)
@@ -82,7 +82,8 @@ class ShizukuShellService : IShizukuShellService.Stub() {
                 val userArg: Any = if (p[6] == UserHandle::class.java) {
                     UserHandle.getUserHandleForUid(userId * 100000)
                 } else userId
-                return m.invoke(service, callingPkg, pkg, null, shortcutId, null, null, userArg)
+                val res = m.invoke(service, callingPkg, pkg, null, shortcutId, null, null, userArg)
+                return m.returnType == Void.TYPE || res == true
             }
             // Android 8-10: (String callingPkg, String pkg, String id, Rect, Bundle, int userId)
             if (p.size == 6 &&
@@ -94,7 +95,8 @@ class ShizukuShellService : IShizukuShellService.Stub() {
                 val userArg: Any = if (p[5] == UserHandle::class.java) {
                     UserHandle.getUserHandleForUid(userId * 100000)
                 } else userId
-                return m.invoke(service, callingPkg, pkg, shortcutId, null, null, userArg)
+                val res = m.invoke(service, callingPkg, pkg, shortcutId, null, null, userArg)
+                return m.returnType == Void.TYPE || res == true
             }
         }
         throw NoSuchMethodException("No compatible ILauncherApps.startShortcut overload found")

@@ -473,7 +473,7 @@ object ShizukuManager {
             context.startActivity(intent)
             Result.success(Unit)
         } catch (_: Throwable) {
-            shizukuResult.map { }
+            Result.failure(friendlyShortcutFailure(shizukuResult.exceptionOrNull()))
         }
     }
 
@@ -490,7 +490,20 @@ object ShizukuManager {
         return shortcut.id
     }
 
-    private fun extractSchemeUri(shortcut: AppShortcutItem): String? {
+    private fun friendlyShortcutFailure(err: Throwable?): Throwable {
+        val msg = err?.message.orEmpty()
+        val isPermissionOrExported = msg.contains("Permission Denial", ignoreCase = true) ||
+            msg.contains("not exported", ignoreCase = true) ||
+            msg.contains("SecurityException", ignoreCase = true) ||
+            msg.contains("Exception occurred while executing 'start'", ignoreCase = true)
+        return if (isPermissionOrExported) {
+            IllegalStateException("该快捷方式未对外开放，无法直接启动")
+        } else {
+            err ?: IllegalStateException("快捷方式启动失败")
+        }
+    }
+
+    internal fun extractSchemeUri(shortcut: AppShortcutItem): String? {
         val schemeRegex = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://.+""")
         shortcut.dataUri?.takeIf { schemeRegex.matches(it) }?.let { return it }
         val prioritizedKeys = shortcut.extras.entries.sortedByDescending { (k, _) ->
@@ -500,7 +513,46 @@ object ShizukuManager {
                 else -> 1
             }
         }
-        return prioritizedKeys.firstOrNull { (_, v) -> schemeRegex.matches(v) }?.value
+        prioritizedKeys.firstOrNull { (_, v) -> schemeRegex.matches(v) }?.value?.let { return it }
+        return extractKnownAppSchemeUri(shortcut, schemeRegex)
+    }
+
+    private fun extractKnownAppSchemeUri(shortcut: AppShortcutItem, schemeRegex: Regex): String? {
+        if (shortcut.packageName == "com.unionpay") {
+            val rawExtra = shortcut.extras["shortcur_extra"]
+            if (!rawExtra.isNullOrBlank()) {
+                val dest = extractJsonStringField(rawExtra, "dest")
+                val shortcutId = extractJsonStringField(rawExtra, "shortcutId")
+                val type = extractJsonStringField(rawExtra, "type")
+                when {
+                    !dest.isNullOrBlank() && schemeRegex.matches(dest) -> return dest
+                    dest == "/upwallet/scan" || shortcutId == "scanCode" -> return "upwallet://native/scanCode"
+                    dest == "/up_payment/qrCode" || shortcutId == "codepay" -> return "upwallet://pay"
+                    type.equals("rn", ignoreCase = true) && !dest.isNullOrBlank() ->
+                        return "upwallet://rn/${dest.trimStart('/')}"
+                    type.equals("native", ignoreCase = true) && !shortcutId.isNullOrBlank() ->
+                        return "upwallet://native/${shortcutId.trimStart('/')}"
+                    type.equals("native", ignoreCase = true) && !dest.isNullOrBlank() ->
+                        return "upwallet://native/${dest.trimStart('/')}"
+                }
+            }
+            val label = "${shortcut.shortLabel} ${shortcut.longLabel}"
+            return when {
+                "扫一扫" in label -> "upwallet://native/scanCode"
+                "付款" in label -> "upwallet://pay"
+                "出行" in label || "乘车" in label -> "upwallet://rn/rnhtmlridingcode"
+                "更多设置" in label -> "upwallet://rn/rnshortcutsetting"
+                else -> null
+            }
+        }
+        return null
+    }
+
+    private fun extractJsonStringField(json: String, key: String): String? {
+        val quotedKey = Regex.escape(key)
+        val pattern = Regex("\"$quotedKey\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+        val raw = pattern.find(json)?.groupValues?.getOrNull(1) ?: return null
+        return raw.replace("\\/", "/").replace("\\\"", "\"").trim().takeIf { it.isNotEmpty() }
     }
 
     internal fun parseShortcutDump(

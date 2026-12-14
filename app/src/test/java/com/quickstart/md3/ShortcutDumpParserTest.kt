@@ -1,7 +1,9 @@
 package com.quickstart.md3
 
+import com.quickstart.md3.data.AppShortcutItem
 import com.quickstart.md3.shizuku.ShizukuManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ShortcutDumpParserTest {
@@ -48,5 +50,81 @@ class ShortcutDumpParserTest {
             """{"chName":"扫一扫","dest":"/upwallet/scan","shortcutId":"scanCode","type":"native"}""",
             ysf.extras["shortcur_extra"]
         )
+    }
+
+    @Test
+    fun extractsUnionPayAlipayAndNormalSchemeUris() {
+        val unionPayDump = """
+            ShortcutInfo {id=id3, flags=0x85 [DynIc-rStr]
+              packageName=com.unionpay
+              activity=ComponentInfo{com.unionpay/com.unionpay.activity.UPActivityMain}
+              shortLabel=更多设置, resId=0[null]
+              longLabel=更多设置, resId=0[null]
+              intents=[Intent { act=android.intent.action.VIEW flg=0x4000000 cmp=com.unionpay/.activity.UPActivity3DTouch }/PersistableBundle[{shortcur_extra={"chName":"更多设置","dest":"rnshortcutsetting","icon":0,"select":"0","type":"rn"}}]]
+            }
+            ShortcutInfo {id=id2, flags=0x85 [DynIc-rStr]
+              packageName=com.unionpay
+              activity=ComponentInfo{com.unionpay/com.unionpay.activity.UPActivityMain}
+              shortLabel=出行, resId=0[null]
+              longLabel=出行, resId=0[null]
+              intents=[Intent { act=android.intent.action.VIEW flg=0x4000000 cmp=com.unionpay/.activity.UPActivity3DTouch }/PersistableBundle[{shortcur_extra={"chName":"出行","dest":"rnhtmlridingcode","icon":0,"select":"0","type":"rn"}}]]
+            }
+            ShortcutInfo {id=id1, flags=0x85 [DynIc-rStr]
+              packageName=com.unionpay
+              activity=ComponentInfo{com.unionpay/com.unionpay.activity.UPActivityMain}
+              shortLabel=收付款, resId=0[null]
+              longLabel=收付款, resId=0[null]
+              intents=[Intent { act=android.intent.action.VIEW flg=0x4000000 cmp=com.unionpay/.activity.UPActivity3DTouch }/PersistableBundle[{shortcur_extra={"chName":"收付款","dest":"/up_payment/qrCode","icon":0,"select":"0","type":"native"}}]]
+            }
+            ShortcutInfo {id=id0, flags=0x85 [DynIc-rStr]
+              packageName=com.unionpay
+              activity=ComponentInfo{com.unionpay/com.unionpay.activity.UPActivityMain}
+              shortLabel=扫一扫, resId=0[null]
+              longLabel=扫一扫, resId=0[null]
+              intents=[Intent { act=android.intent.action.VIEW flg=0x4000000 cmp=com.unionpay/.activity.UPActivity3DTouch }/PersistableBundle[{shortcur_extra={"chName":"扫一扫","dest":"/upwallet/scan","icon":0,"select":"0","type":"native"}}]]
+            }
+        """.trimIndent()
+
+        val unionPayItems = ShizukuManager.parseShortcutDump(unionPayDump, "com.unionpay", "云闪付")
+            .associateBy { it.id }
+        assertEquals(4, unionPayItems.size)
+        assertEquals("upwallet://native/scanCode", ShizukuManager.extractSchemeUri(unionPayItems.getValue("id0")))
+        assertEquals("upwallet://pay", ShizukuManager.extractSchemeUri(unionPayItems.getValue("id1")))
+        assertEquals("upwallet://rn/rnhtmlridingcode", ShizukuManager.extractSchemeUri(unionPayItems.getValue("id2")))
+        assertEquals("upwallet://rn/rnshortcutsetting", ShizukuManager.extractSchemeUri(unionPayItems.getValue("id3")))
+
+        val escapedUnionPay = AppShortcutItem(
+            id = "id0",
+            packageName = "com.unionpay",
+            appLabel = "云闪付",
+            shortLabel = "扫一扫",
+            extras = mapOf("shortcur_extra" to """{"dest":"\/upwallet\/scan","type":"native"}""")
+        )
+        assertEquals("upwallet://native/scanCode", ShizukuManager.extractSchemeUri(escapedUnionPay))
+
+        val alipay = AppShortcutItem(
+            id = "1001",
+            packageName = "com.eg.android.AlipayGphone",
+            appLabel = "支付宝",
+            shortLabel = "扫一扫",
+            extras = mapOf(
+                "KEY_APP_ID" to "10000007",
+                "KEY_SCHEME" to "alipays://platformapi/startapp?appId=10000007&sourceId=scan3dtouch"
+            )
+        )
+        assertEquals(
+            "alipays://platformapi/startapp?appId=10000007&sourceId=scan3dtouch",
+            ShizukuManager.extractSchemeUri(alipay)
+        )
+
+        val wechat = AppShortcutItem(
+            id = "launch_type_scan_qrcode",
+            packageName = "com.tencent.mm",
+            appLabel = "微信",
+            shortLabel = "扫一扫",
+            action = "com.tencent.mm.ui.ShortCutDispatchAction",
+            extras = mapOf("LauncherUI.Shortcut.LaunchType" to "launch_type_scan_qrcode")
+        )
+        assertNull(ShizukuManager.extractSchemeUri(wechat))
     }
 }
