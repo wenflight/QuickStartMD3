@@ -110,7 +110,9 @@ class AppRepository(
             val isFrozen = if (!ai.enabled) {
                 true
             } else {
-                val enabledState = pm.getApplicationEnabledSetting(pkg)
+                val enabledState = runCatching {
+                    pm.getApplicationEnabledSetting(pkg)
+                }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
                 enabledState == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
                     enabledState == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
             }
