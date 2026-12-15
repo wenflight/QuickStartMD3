@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.IBinder
 import com.quickstart.md3.BuildConfig
 import com.quickstart.md3.data.AppShortcutItem
+import com.quickstart.md3.data.FreeformLaunchMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -322,34 +323,40 @@ object ShizukuManager {
         packageName: String,
         activityName: String,
         userId: Int = 0,
-        rootFallback: Boolean = false
+        rootFallback: Boolean = false,
+        mode: FreeformLaunchMode = FreeformLaunchMode.AUTO
     ): Result<Unit> {
-        // Tier 1: Native Binder path in ShizukuShellService (handles ColorOS OplusZoomWindowManager / ATM Zoom)
+        // Tier 1: Native Binder path in ShizukuShellService
         val svc = getOrBindService()
         if (svc != null) {
             val nativeRes = withContext(Dispatchers.IO) {
-                runCatching { svc.startFreeform(packageName, activityName, userId) }.getOrNull()
+                runCatching { svc.startFreeformWithMode(packageName, activityName, userId, mode.name) }.getOrNull()
             }
             if (nativeRes != null && nativeRes.getOrNull(0) == "0") {
                 return Result.success(Unit)
             }
         }
 
-        // Tier 2: Shell am start fallback (try ColorOS windowingMode 100 first on ColorOS devices, then standard 5)
-        val modes = if (isColorOsDevice()) listOf("100", "5") else listOf("5")
+        // Tier 2: Shell am start fallback
+        val modes = when (mode) {
+            FreeformLaunchMode.COLOROS -> listOf("100")
+            FreeformLaunchMode.AOSP_FREEFORM -> listOf("5")
+            FreeformLaunchMode.AUTO -> if (isColorOsDevice()) listOf("100", "5") else listOf("5")
+            FreeformLaunchMode.NATIVE_BUBBLE -> emptyList()
+        }
         var lastResult: Result<Unit> = Result.failure(IllegalStateException(statusErrorMessage()))
-        for (mode in modes) {
+        for (winMode in modes) {
             val res = if (activityName.isNotBlank()) {
                 val component = if (activityName.startsWith(".")) "$packageName$activityName" else activityName
                 execAmStart(
                     "am", "start", "--user", userId.toString(),
-                    "--windowingMode", mode, "-n", "$packageName/$component",
+                    "--windowingMode", winMode, "-n", "$packageName/$component",
                     allowRootFallback = rootFallback
                 ).map { }
             } else {
                 execAmStart(
                     "am", "start", "--user", userId.toString(),
-                    "--windowingMode", mode,
+                    "--windowingMode", winMode,
                     "-a", Intent.ACTION_MAIN, "-c", Intent.CATEGORY_LAUNCHER, packageName,
                     allowRootFallback = rootFallback
                 ).map { }

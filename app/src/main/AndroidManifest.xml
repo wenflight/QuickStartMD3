@@ -32,6 +32,19 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.QuickStartMD3">
 
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="可选：配合快启动在 Android 17+ 上通过系统原生消息气泡打开任意应用" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
+
         <activity
             android:name=".ui.main.MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden"

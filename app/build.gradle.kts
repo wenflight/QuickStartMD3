@@ -13,8 +13,8 @@ android {
         applicationId = "com.quickstart.md3"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.4.2"
+        versionCode = 14
+        versionName = "1.4.3"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -97,6 +97,7 @@ dependencies {
 
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    compileOnly("de.robv.android.xposed:api:82")
 
     implementation("com.belerweb:pinyin4j:2.5.1")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")

@@ -794,10 +794,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun launchAppFreeform(appEntry: AppEntry) {
         viewModelScope.launch {
-            val res = repo.launchAppFreeform(appEntry, settingsFlow.value.rootFallbackEnabled)
+            val currentSettings = settingsFlow.value
+            val res = repo.launchAppFreeform(
+                app = appEntry,
+                rootFallback = currentSettings.rootFallbackEnabled,
+                mode = currentSettings.freeformLaunchMode
+            )
             if (res.isSuccess) {
                 _selectedApp.value = null
-                if (settingsFlow.value.autoCloseOnLaunch) {
+                if (currentSettings.autoCloseOnLaunch) {
                     _query.value = ""
                     _closeWindowEvent.tryEmit(Unit)
                 }

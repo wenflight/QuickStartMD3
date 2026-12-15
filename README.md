@@ -25,7 +25,7 @@
   - 查看与管理应用全部快捷方式、Activity 入口与自定义 URI / Scheme。
   - **应用分组 / 收藏**：支持自定义分类抽屉（如「全部」「收藏」「快捷」「书签」「联系人」等），并支持对分组内应用**一键批量强行停止**。
   - **多开 / 分身应用支持**：自动识别并启动工作资料 / 克隆应用（`userId` 隔离）。
-  - **小窗 / 自由窗口启动**：支持通过系统自由窗口及 ColorOS / OPlus 原生浮窗（`OplusZoomWindowManager`）以小窗模式打开应用。
+  - **小窗 / 自由窗口 & 原生气泡启动**：支持自选弹出方式——**自动适配**、**ColorOS 原生浮窗**（`OplusZoomWindowManager`）、**AOSP 标准自由小窗**（Freeform），以及在 Android 17+ 设备上通过内嵌 **LSPosed 模块**调起系统原生**应用消息气泡（App Bubbles）**。
   - **隐藏应用、应用详情、卸载（支持 Shizuku 静默卸载）**。
 
 ### 3. T9 键位绑定与手势自定义
@@ -89,7 +89,7 @@
 - **语言与 UI**：Kotlin、Jetpack Compose、Material Design 3
 - **机器学习**：TensorFlow Lite（Columbus 7 分类手势推理）
 - **异步与存储**：Kotlin Coroutines、DataStore、kotlinx.serialization
-- **系统增强**：Shizuku API（AIDL UserService）
+- **系统增强**：Shizuku API（AIDL UserService）、Xposed / LSPosed API（`compileOnly`，可选用于 Android 17+ 原生气泡）
 - **中文检索**：pinyin4j
 
 ---
@@ -117,8 +117,36 @@ app/src/main/java/com/quickstart/md3/
 ├── data/      # 应用仓库、拼音搜索、计算器、图标包、音效、DataStore 配置与备份
 ├── service/   # 前台保活服务、悬浮面板宿主、快捷磁贴、桌面小部件、开机广播
 ├── shizuku/   # Shizuku 管理器与跨进程 Shell UserService（强停/冻结/小窗/快捷方式）
+├── xposed/    # 可选内嵌 LSPosed 模块与 SystemUI 原生气泡桥接（Android 17+）
 └── ui/        # 主面板、T9 键盘、Shortcuts 浮窗、设置页与 MD3 主题
 ```
+
+---
+
+## 更新日志
+
+### v1.4.3
+- **新增应用小窗弹出方式自选**：在「设置」中支持切换 **自动适配 / ColorOS 浮窗 / AOSP 自由小窗 / 原生消息气泡 (LSPosed)**。
+- **补全 AOSP 标准自由小窗（Freeform）**：在非 ColorOS 设备上通过 `ActivityOptions` + `IActivityTaskManager` 支持标准自由小窗启动。
+- **新增 Android 17+ 原生消息气泡支持**：内嵌轻量 LSPosed 模块（仅需勾选作用域「系统界面」），通过 `BubbleController.expandStackAndSelectAppBubble` 直接以系统原生应用气泡弹出任意应用。
+
+### v1.4.2
+- **修复部分机型启动闪退**：为 `PackageManager.getApplicationEnabledSetting` 增加异常保护，避免因 `MATCH_UNINSTALLED_PACKAGES` 返回未在当前用户完整安装的占位包（如 `com.android.privatespace`）抛出 `IllegalArgumentException` 导致主线程崩溃。
+
+### v1.4.1
+- **修复云闪付快捷方式跳转**：增强 Shizuku 快捷方式与深层链接（`upwallet://`）解析与拉起兼容性。
+
+### v1.4.0
+- **新增图标滑动直出 Shortcuts 浮窗**：在应用网格或列表项上左右滑动，就近弹出桌面级长按快捷方式浮窗，支持直接点击启动或一键绑定至 T9 按键。
+
+### v1.3.2
+- **新增自定义 URI / Scheme 快捷方式**：支持手动添加自定义 URI / Scheme 入口，并在书签中支持直接跳转 Scheme 链接。
+
+### v1.3.1
+- **优化双击背部识别体验**：重构灵敏度曲线、置信度门控（Confidence Gating）与桌面平放防误触保护。
+
+### v1.3.0
+- **新增双击背部禁用应用列表**：通过按需 `UsageStats` 检测前台应用，在指定应用内自动禁用双击背部触发。
 
 ---
 

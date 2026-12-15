@@ -732,6 +732,27 @@ private fun SettingsHomeList(
                     checked = settings.rootFallbackEnabled,
                     onCheckedChange = { v -> onUpdate { it.copy(rootFallbackEnabled = v) } }
                 )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("应用小窗弹出方式", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = settings.freeformLaunchMode.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(FreeformLaunchMode.entries) { mode ->
+                            FilterChip(
+                                selected = settings.freeformLaunchMode == mode,
+                                onClick = { onUpdate { it.copy(freeformLaunchMode = mode) } },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+                }
                 NavRow(
                     icon = Icons.Rounded.Dialpad,
                     title = "T9 快捷键管理",

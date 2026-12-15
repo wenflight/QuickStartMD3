@@ -1,8 +1,10 @@
 package com.quickstart.md3.shizuku
 
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.Resources
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +19,9 @@ import kotlin.system.exitProcess
 
 @Keep
 class ShizukuShellService : IShizukuShellService.Stub() {
+
+    @Volatile
+    private var freeformSupportEnsured = false
 
     override fun destroy() {
         exitProcess(0)
@@ -104,6 +109,16 @@ class ShizukuShellService : IShizukuShellService.Stub() {
 
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
     override fun startFreeform(packageName: String?, activityName: String?, userId: Int): Array<String> {
+        return startFreeformWithMode(packageName, activityName, userId, "AUTO")
+    }
+
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    override fun startFreeformWithMode(
+        packageName: String?,
+        activityName: String?,
+        userId: Int,
+        mode: String?
+    ): Array<String> {
         if (packageName.isNullOrBlank()) {
             return arrayOf("-1", "", "Invalid packageName")
         }
@@ -118,23 +133,33 @@ class ShizukuShellService : IShizukuShellService.Stub() {
             }
         }
 
+        val normalizedMode = mode?.uppercase() ?: "AUTO"
         val errors = mutableListOf<String>()
 
-        // Tier 1: ColorOS / OPlus native OplusZoomWindowManager.startZoomWindow
-        if (isColorOsDevice()) {
-            val zoomRes = tryStartOplusZoomWindow(intent, userId)
-            if (zoomRes.first) {
-                return arrayOf("0", "ok:oplus_zoom", "")
-            } else if (zoomRes.second.isNotBlank()) {
-                errors.add("OplusZoomWindowManager: ${zoomRes.second}")
-            }
+        if (normalizedMode == "AUTO" || normalizedMode == "COLOROS") {
+            if (isColorOsDevice() || normalizedMode == "COLOROS") {
+                val zoomRes = tryStartOplusZoomWindow(intent, userId)
+                if (zoomRes.first) {
+                    return arrayOf("0", "ok:oplus_zoom", "")
+                } else if (zoomRes.second.isNotBlank()) {
+                    errors.add("OplusZoomWindowManager: ${zoomRes.second}")
+                }
 
-            // Tier 2: ColorOS IActivityTaskManager.startActivityAsUser with ZoomLaunchSpec bundle
-            val atmRes = tryStartViaAtmZoom(intent, userId)
-            if (atmRes.first) {
-                return arrayOf("0", "ok:atm_zoom", "")
-            } else if (atmRes.second.isNotBlank()) {
-                errors.add("ATMZoom: ${atmRes.second}")
+                val atmRes = tryStartViaAtmZoom(intent, userId)
+                if (atmRes.first) {
+                    return arrayOf("0", "ok:atm_zoom", "")
+                } else if (atmRes.second.isNotBlank()) {
+                    errors.add("ATMZoom: ${atmRes.second}")
+                }
+            }
+        }
+
+        if (normalizedMode == "AUTO" || normalizedMode == "AOSP_FREEFORM") {
+            val aospRes = tryStartAospFreeform(intent, userId)
+            if (aospRes.first) {
+                return arrayOf("0", "ok:aosp_freeform", "")
+            } else if (aospRes.second.isNotBlank()) {
+                errors.add("AospFreeform: ${aospRes.second}")
             }
         }
 
@@ -191,6 +216,65 @@ class ShizukuShellService : IShizukuShellService.Stub() {
 
     @SuppressLint("PrivateApi")
     private fun tryStartViaAtmZoom(intent: Intent, userId: Int): Pair<Boolean, String> {
+        val options = Bundle().apply {
+            putInt("android:activity.mZoomLaunchFlags", 5)
+            putInt("extra_window_mode", 100)
+            putInt("android.activity.windowingMode", 100)
+            putBoolean("androidx.activity.AdjustInputMethod", true)
+            putInt("android.activity.LaunchScenario", 1)
+            putInt("android.activity.launchDisplayId", 0)
+            putInt("android.activity.splashScreenStyle", 1)
+        }
+        return startActivityAsUserWithOptions(intent, options, userId)
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun tryStartAospFreeform(intent: Intent, userId: Int): Pair<Boolean, String> {
+        return try {
+            // Ensure AOSP freeform window caption/resize controls are enabled once per service lifetime
+            if (!freeformSupportEnsured) {
+                freeformSupportEnsured = true
+                runCatching {
+                    runProcess(ProcessBuilder("settings", "put", "global", "enable_freeform_support", "1"))
+                }
+            }
+            val opts = ActivityOptions.makeBasic()
+            val setModeMethod = ActivityOptions::class.java.methods.firstOrNull {
+                it.name == "setLaunchWindowingMode" && it.parameterTypes.size == 1
+            }
+            if (setModeMethod != null) {
+                setModeMethod.invoke(opts, 5) // WINDOWING_MODE_FREEFORM
+            }
+            val dm = Resources.getSystem().displayMetrics
+            val w = dm.widthPixels
+            val h = dm.heightPixels
+            val bounds = if (w > 0 && h > 0) {
+                Rect(
+                    (w * 0.12f).toInt(),
+                    (h * 0.14f).toInt(),
+                    (w * 0.88f).toInt(),
+                    (h * 0.78f).toInt()
+                )
+            } else {
+                Rect(100, 200, 980, 1600)
+            }
+            opts.setLaunchBounds(bounds)
+            val bundle = opts.toBundle() ?: Bundle()
+            if (setModeMethod == null) {
+                bundle.putInt("android.activity.windowingMode", 5)
+            }
+            startActivityAsUserWithOptions(intent, bundle, userId)
+        } catch (t: Throwable) {
+            false to "${t.javaClass.simpleName}: ${t.message}"
+        }
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun startActivityAsUserWithOptions(
+        intent: Intent,
+        options: Bundle,
+        userId: Int
+    ): Pair<Boolean, String> {
         return try {
             val smClass = Class.forName("android.os.ServiceManager")
             val binder = smClass.getMethod("getService", String::class.java)
@@ -199,16 +283,6 @@ class ShizukuShellService : IShizukuShellService.Stub() {
             val stubClass = Class.forName("android.app.IActivityTaskManager\$Stub")
             val atm = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
                 ?: return false to "IActivityTaskManager proxy null"
-
-            val options = Bundle().apply {
-                putInt("android:activity.mZoomLaunchFlags", 5)
-                putInt("extra_window_mode", 100)
-                putInt("android.activity.windowingMode", 100)
-                putBoolean("androidx.activity.AdjustInputMethod", true)
-                putInt("android.activity.LaunchScenario", 1)
-                putInt("android.activity.launchDisplayId", 0)
-                putInt("android.activity.splashScreenStyle", 1)
-            }
 
             val methods = atm.javaClass.methods.filter { it.name == "startActivityAsUser" }
             for (m in methods) {

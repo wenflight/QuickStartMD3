@@ -3,3 +3,5 @@
 -keepattributes *Annotation*
 -keep class org.tensorflow.lite.** { *; }
 -dontwarn org.tensorflow.lite.**
+-keep class com.quickstart.md3.xposed.** { *; }
+-dontwarn de.robv.android.xposed.**

@@ -247,6 +247,14 @@ data class ActivityEntry(
 )
 
 @Serializable
+enum class FreeformLaunchMode(val label: String, val description: String) {
+    AUTO("自动适配", "ColorOS 优先使用系统浮窗，其他系统使用 AOSP 自由小窗"),
+    COLOROS("ColorOS 浮窗", "仅使用 ColorOS / OPlus 原生浮窗接口"),
+    AOSP_FREEFORM("AOSP 自由小窗", "使用 Android 标准 Freeform 自由窗口（需 Shizuku 或 Root）"),
+    NATIVE_BUBBLE("原生消息气泡 (LSPosed)", "通过 LSPosed 调起 Android 17 系统原生应用气泡（需勾选「系统界面」）")
+}
+
+@Serializable
 enum class AppMenuAction(val label: String) {
     FORCE_STOP("强行停止 (Shizuku)"),
     FREEZE_TOGGLE("冻结 / 解冻 (Shizuku)"),
@@ -359,6 +367,7 @@ data class AppSettings(
     val notificationBootStart: Boolean = false,
     val launcherModeEnabled: Boolean = false,
     val rootFallbackEnabled: Boolean = false,
+    val freeformLaunchMode: FreeformLaunchMode = FreeformLaunchMode.AUTO,
     val showDualApps: Boolean = true,
     val unifiedSearchEnabled: Boolean = true,
     val webSearchEnabled: Boolean = true,

@@ -38,6 +38,7 @@ import androidx.core.content.FileProvider
 import com.quickstart.md3.BuildConfig
 import com.quickstart.md3.shizuku.ShizukuManager
 import com.quickstart.md3.shizuku.ShizukuStatus
+import com.quickstart.md3.xposed.BubbleBridge
 import com.quickstart.md3.ui.main.LauncherAliasHelper
 import com.quickstart.md3.ui.main.ShortcutProxyActivity
 import kotlinx.coroutines.Dispatchers
@@ -389,7 +390,11 @@ class AppRepository(
         return Result.failure(IllegalStateException("无法启动 ${app.displayName}"))
     }
 
-    suspend fun launchAppFreeform(app: AppEntry, rootFallback: Boolean): Result<Unit> {
+    suspend fun launchAppFreeform(
+        app: AppEntry,
+        rootFallback: Boolean,
+        mode: FreeformLaunchMode = FreeformLaunchMode.AUTO
+    ): Result<Unit> {
         if (app.isFrozen) {
             val unfreeze = ShizukuManager.unfreezeApp(app.packageName, rootFallback, app.userId)
             if (unfreeze.isFailure) return unfreeze
@@ -397,18 +402,31 @@ class AppRepository(
         val resolvedActivity = app.launcherActivity.ifBlank {
             pm.getLaunchIntentForPackage(app.packageName)?.component?.className.orEmpty()
         }
+        if (mode == FreeformLaunchMode.NATIVE_BUBBLE) {
+            val bubbleRes = BubbleBridge.launchNativeBubble(
+                context = appContext,
+                packageName = app.packageName,
+                activityName = resolvedActivity,
+                userId = app.userId
+            )
+            if (bubbleRes.isSuccess) {
+                store.recordAppLaunch(app.uniqueKey)
+            }
+            return bubbleRes
+        }
         val res = ShizukuManager.launchAppFreeform(
             packageName = app.packageName,
             activityName = resolvedActivity,
             userId = app.userId,
-            rootFallback = rootFallback
+            rootFallback = rootFallback,
+            mode = mode
         )
         if (res.isSuccess) {
             store.recordAppLaunch(app.uniqueKey)
             return res
         }
         // Fallback for ColorOS when Shizuku is unavailable on primary user
-        if (app.userId == 0 && ShizukuManager.isColorOsDevice()) {
+        if (app.userId == 0 && (mode == FreeformLaunchMode.AUTO || mode == FreeformLaunchMode.COLOROS) && ShizukuManager.isColorOsDevice()) {
             val directRes = runCatching {
                 val intent = pm.getLaunchIntentForPackage(app.packageName)
                     ?: error("无法获取启动入口")
