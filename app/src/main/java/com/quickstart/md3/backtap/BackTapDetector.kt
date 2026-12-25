@@ -50,8 +50,14 @@ class BackTapDetector(
     private val ysGyro = FloatRingBuffer(RING_CAPACITY)
     private val zsGyro = FloatRingBuffer(RING_CAPACITY)
 
+    private data class TapEvent(
+        val timestampNs: Long,
+        val maxAbsZ: Float
+    )
+
     private val featureVector = FloatArray(NUMBER_FEATURE)
-    private val backTapTimestamps = ArrayDeque<Long>(8)
+    private val backTapEvents = ArrayDeque<TapEvent>(8)
+    private var lastCandidateMaxAbsZ = 0f
 
     private val tmpSlope = Point3f()
     private val tmpLowpass = Point3f()
@@ -65,6 +71,8 @@ class BackTapDetector(
 
     private var lastFlatCheckNs = 0L
     private var minTapConfidence: Float = CONFIDENCE_THRESHOLDS[DEFAULT_SENSITIVITY_LEVEL]
+    private var zDominanceRatio: Float = Z_DOMINANCE_RATIOS[DEFAULT_SENSITIVITY_LEVEL]
+    private var minWindowMaxAbsZ: Float = MIN_WINDOW_MAX_ABS_Z[DEFAULT_SENSITIVITY_LEVEL]
     @Volatile
     override var isFlatOnTable: Boolean = false
         private set
@@ -84,6 +92,8 @@ class BackTapDetector(
         peakDetectorPositive.setWindowSize(PEAK_WINDOW_SIZE)
         peakDetectorPositive.setMinNoiseTolerate(SENSITIVITY_VALUES[idx])
         minTapConfidence = CONFIDENCE_THRESHOLDS[idx]
+        zDominanceRatio = Z_DOMINANCE_RATIOS[idx]
+        minWindowMaxAbsZ = MIN_WINDOW_MAX_ABS_Z[idx]
         reset()
     }
 
@@ -91,6 +101,8 @@ class BackTapDetector(
         val idx = sensitivityLevel.coerceIn(0, SENSITIVITY_VALUES.lastIndex)
         peakDetectorPositive.setMinNoiseTolerate(SENSITIVITY_VALUES[idx])
         minTapConfidence = CONFIDENCE_THRESHOLDS[idx]
+        zDominanceRatio = Z_DOMINANCE_RATIOS[idx]
+        minWindowMaxAbsZ = MIN_WINDOW_MAX_ABS_Z[idx]
     }
 
     fun replaceClassifier(newClassifier: TapClassifier) {
@@ -111,7 +123,8 @@ class BackTapDetector(
         lastEventTimeNs = 0L
         wasPeakApproaching = true
         peakDetectorPositive.reset()
-        backTapTimestamps.clear()
+        backTapEvents.clear()
+        lastCandidateMaxAbsZ = 0f
     }
 
     override fun onSensorSample(
@@ -166,8 +179,8 @@ class BackTapDetector(
                 processAccAndKeySignal()
                 val pred = recognizeTapML()
                 if (pred.classIndex == TAP_CLASS_BACK && pred.backScore >= minTapConfidence) {
-                    backTapTimestamps.addLast(timestampNs)
-                    onDiagLog?.invoke("BackTap recorded (acc) queue=${backTapTimestamps.size}")
+                    backTapEvents.addLast(TapEvent(timestampNs, lastCandidateMaxAbsZ))
+                    onDiagLog?.invoke("BackTap recorded (acc) queue=${backTapEvents.size} az=${"%.3f".format(lastCandidateMaxAbsZ)}")
                 }
             }
         } else {
@@ -176,8 +189,8 @@ class BackTapDetector(
             }
             val pred = recognizeTapML()
             if (pred.classIndex == TAP_CLASS_BACK && pred.backScore >= minTapConfidence) {
-                backTapTimestamps.addLast(timestampNs)
-                onDiagLog?.invoke("BackTap recorded (gyro) queue=${backTapTimestamps.size}")
+                backTapEvents.addLast(TapEvent(timestampNs, lastCandidateMaxAbsZ))
+                onDiagLog?.invoke("BackTap recorded (gyro) queue=${backTapEvents.size} az=${"%.3f".format(lastCandidateMaxAbsZ)}")
             }
         }
 
@@ -277,9 +290,57 @@ class BackTapDetector(
                 featureVector[i] *= GYRO_SCALE
             }
 
+            // Physical pre-filtering: Z-axis dominance & minimum amplitude.
+            var maxAbsX = 0f
+            var maxAbsY = 0f
+            var maxAbsZ = 0f
+            var posIdx = 0
+            var peakPosZ = 0f
+            for (i in 0 until SIZE_FEATURE_WINDOW) {
+                val vx = abs(featureVector[i])
+                val vy = abs(featureVector[SIZE_FEATURE_WINDOW + i])
+                val zVal = featureVector[SIZE_FEATURE_WINDOW * 2 + i]
+                val vz = abs(zVal)
+                if (vx > maxAbsX) maxAbsX = vx
+                if (vy > maxAbsY) maxAbsY = vy
+                if (vz > maxAbsZ) maxAbsZ = vz
+                if (zVal > peakPosZ) {
+                    peakPosZ = zVal
+                    posIdx = i
+                }
+            }
+
+            if (maxAbsZ < minWindowMaxAbsZ) {
+                onDiagLog?.invoke(
+                    "Columbus weak Z: az=${"%.3f".format(maxAbsZ)} reqZ=${"%.3f".format(minWindowMaxAbsZ)}"
+                )
+                return TapPrediction(TAP_CLASS_OTHERS)
+            }
+
+            if (maxAbsZ < maxAbsX * zDominanceRatio || maxAbsZ < maxAbsY * zDominanceRatio) {
+                onDiagLog?.invoke(
+                    "Columbus non-Z axis: ax=${"%.2f".format(maxAbsX)} ay=${"%.2f".format(maxAbsY)} az=${"%.2f".format(maxAbsZ)} ratio=${"%.2f".format(zDominanceRatio)}"
+                )
+                return TapPrediction(TAP_CLASS_OTHERS)
+            }
+
+            // Reject front-tap / button-press rebound: strong -Z shock preceding the positive Z peak.
+            var prePeakMinZ = 0f
+            for (i in (posIdx - 8).coerceAtLeast(0) until posIdx) {
+                val zVal = featureVector[SIZE_FEATURE_WINDOW * 2 + i]
+                if (zVal < prePeakMinZ) prePeakMinZ = zVal
+            }
+            if (prePeakMinZ < 0f && -prePeakMinZ >= peakPosZ * FRONT_TAP_REBOUND_RATIO) {
+                onDiagLog?.invoke(
+                    "Columbus front-tap rebound rejected: preMinZ=${"%.3f".format(prePeakMinZ)} peakPosZ=${"%.3f".format(peakPosZ)}"
+                )
+                return TapPrediction(TAP_CLASS_OTHERS)
+            }
+
+            lastCandidateMaxAbsZ = maxAbsZ
             val pred = classifier.predict(featureVector)
             onDiagLog?.invoke(
-                "Tap ML: cls=${pred.classIndex} backScore=${"%.3f".format(pred.backScore)} topScore=${"%.3f".format(pred.topScore)} offset=$resampleOffset"
+                "Tap ML: cls=${pred.classIndex} backScore=${"%.3f".format(pred.backScore)} topScore=${"%.3f".format(pred.topScore)} offset=$resampleOffset az=${"%.3f".format(maxAbsZ)}"
             )
             return pred
         }
@@ -287,24 +348,32 @@ class BackTapDetector(
     }
 
     fun checkDoubleTapTiming(timestampNs: Long): Int {
-        while (backTapTimestamps.isNotEmpty()) {
-            val first = backTapTimestamps.peekFirst() ?: break
-            val ageMs = (timestampNs - first) / 1_000_000L
-            if (timestampNs - first > MAX_TIME_GAP_NS) {
-                backTapTimestamps.removeFirst()
+        while (backTapEvents.isNotEmpty()) {
+            val first = backTapEvents.peekFirst() ?: break
+            val ageMs = (timestampNs - first.timestampNs) / 1_000_000L
+            if (timestampNs - first.timestampNs > MAX_TIME_GAP_NS) {
+                backTapEvents.removeFirst()
                 onDiagLog?.invoke("BackTap expired age=${ageMs}ms")
             } else {
                 break
             }
         }
-        if (backTapTimestamps.isEmpty()) return 0
+        if (backTapEvents.isEmpty()) return 0
 
-        val newest = backTapTimestamps.peekLast() ?: return 0
-        for (past in backTapTimestamps) {
-            val gapMs = (newest - past) / 1_000_000L
-            if (newest - past > MIN_TIME_GAP_NS) {
-                onDiagLog?.invoke("DoubleTap HIT gap=${gapMs}ms")
-                backTapTimestamps.clear()
+        val newest = backTapEvents.peekLast() ?: return 0
+        for (past in backTapEvents) {
+            val gapNs = newest.timestampNs - past.timestampNs
+            val gapMs = gapNs / 1_000_000L
+            if (gapNs > MIN_TIME_GAP_NS) {
+                val ratio = maxOf(newest.maxAbsZ, past.maxAbsZ) / minOf(newest.maxAbsZ, past.maxAbsZ).coerceAtLeast(1e-4f)
+                if (ratio > MAX_TAP_AMPLITUDE_RATIO) {
+                    onDiagLog?.invoke(
+                        "Columbus DoubleTap rejected ampRatio=${"%.2f".format(ratio)} z1=${"%.3f".format(past.maxAbsZ)} z2=${"%.3f".format(newest.maxAbsZ)}"
+                    )
+                    continue
+                }
+                onDiagLog?.invoke("DoubleTap HIT gap=${gapMs}ms ampRatio=${"%.2f".format(ratio)}")
+                backTapEvents.clear()
                 return 2
             }
         }
@@ -330,6 +399,8 @@ class BackTapDetector(
         private const val DRIFT_RESET_NS = 100_000_000L
         private const val FLAT_CHECK_INTERVAL_NS = 200_000_000L
         private const val FLAT_ANGLE_DEG = 18
+        private const val FRONT_TAP_REBOUND_RATIO = 0.85f
+        private const val MAX_TAP_AMPLITUDE_RATIO = 2.5f
 
         val SENSITIVITY_VALUES = floatArrayOf(
             0.85f, 0.65f, 0.50f, 0.38f, 0.28f, 0.20f, 0.14f, 0.10f, 0.06f, 0.03f, 0.01f
@@ -337,6 +408,14 @@ class BackTapDetector(
 
         val CONFIDENCE_THRESHOLDS = floatArrayOf(
             0.95f, 0.92f, 0.88f, 0.84f, 0.80f, 0.75f, 0.68f, 0.60f, 0.52f, 0.45f, 0.38f
+        )
+
+        val Z_DOMINANCE_RATIOS = floatArrayOf(
+            1.30f, 1.27f, 1.24f, 1.21f, 1.18f, 1.15f, 1.12f, 1.09f, 1.06f, 1.03f, 1.00f
+        )
+
+        val MIN_WINDOW_MAX_ABS_Z = floatArrayOf(
+            0.55f, 0.48f, 0.42f, 0.36f, 0.30f, 0.25f, 0.20f, 0.16f, 0.12f, 0.09f, 0.06f
         )
     }
 }

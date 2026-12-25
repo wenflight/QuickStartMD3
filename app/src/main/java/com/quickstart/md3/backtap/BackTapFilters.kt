@@ -195,14 +195,14 @@ class Resample3C : Resample1C() {
         val denom = (t - tLastSecond).toFloat()
         if (denom == 0f) return false
 
-        val ratio = (targetT - tLastSecond).toFloat() / denom
+        val ratio = ((targetT - tLastSecond).toFloat() / denom).coerceIn(0f, 1f)
         xResampledThis = xRawLast + (x - xRawLast) * ratio
         yResampledThis = yRawLast + (y - yRawLast) * ratio
         zResampledThis = zRawLast + (z - zRawLast) * ratio
         tResampledLast = targetT
         point.set(xResampledThis, yResampledThis, zResampledThis)
 
-        if (tLastSecond < targetT) {
+        if (interval <= 0L) {
             tRawLast = t
             xRawLast = x
             yRawLast = y

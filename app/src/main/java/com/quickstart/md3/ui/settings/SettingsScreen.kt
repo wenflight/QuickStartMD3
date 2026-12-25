@@ -991,6 +991,12 @@ private fun SettingsHomeList(
                         onCheckedChange = { v -> onUpdate { it.copy(backTapPauseInBatterySaver = v) } }
                     )
                     SwitchRow(
+                        title = "连接手柄时自动暂停",
+                        subtitle = "检测到 USB-C 直插或蓝牙游戏手柄时暂停监听，防止按键震动误触并省电",
+                        checked = settings.backTapPauseWithGamepad,
+                        onCheckedChange = { v -> onUpdate { it.copy(backTapPauseWithGamepad = v) } }
+                    )
+                    SwitchRow(
                         title = "双击触发震动反馈",
                         checked = settings.backTapHapticEnabled,
                         onCheckedChange = { v -> onUpdate { it.copy(backTapHapticEnabled = v) } }

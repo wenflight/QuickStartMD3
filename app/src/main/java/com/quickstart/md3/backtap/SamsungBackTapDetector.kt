@@ -34,6 +34,7 @@ class SamsungBackTapDetector(
     private var flatSum = 0
     private var flatCount = 0
     private var lastEventTimeNs = 0L
+    private var burstSuppressUntilNs = 0L
 
     override fun setSensitivity(sensitivityLevel: Int) {
         profile = resolveProfile(sensitivityLevel)
@@ -48,6 +49,7 @@ class SamsungBackTapDetector(
         flatSum = 0
         flatCount = 0
         lastEventTimeNs = 0L
+        burstSuppressUntilNs = 0L
         isFlatOnTable = false
     }
 
@@ -66,19 +68,15 @@ class SamsungBackTapDetector(
         }
         lastEventTimeNs = timestampNs
 
-        processor.updateData(Sensor.TYPE_ACCELEROMETER, x, y, z, timestampNs, SAMPLING_INTERVAL_NS)
-
         val norm = sqrt(x * x + y * y + z * z)
+        var gx = 0f
+        var gy = 0f
+        var gz = 0f
         if (norm > 1e-3f) {
-            processor.updateData(
-                TYPE_SYNTH_GYRO,
-                acos((x / norm).coerceIn(-1f, 1f)),
-                acos((y / norm).coerceIn(-1f, 1f)),
-                acos((z / norm).coerceIn(-1f, 1f)),
-                timestampNs,
-                SAMPLING_INTERVAL_NS
-            )
-            val deg = Math.toDegrees(acos((z / norm).coerceIn(-1f, 1f)).toDouble()).toInt()
+            gx = acos((x / norm).coerceIn(-1f, 1f))
+            gy = acos((y / norm).coerceIn(-1f, 1f))
+            gz = acos((z / norm).coerceIn(-1f, 1f))
+            val deg = Math.toDegrees(gz.toDouble()).toInt()
             val flatBit = if (deg < FLAT_ANGLE_DEG || deg > 180 - FLAT_ANGLE_DEG) 1 else 0
             if (flatCount < FLAT_WINDOW_SIZE) {
                 flatCount++
@@ -88,6 +86,8 @@ class SamsungBackTapDetector(
             flatIndex = (flatIndex + 1) % FLAT_WINDOW_SIZE
             isFlatOnTable = flatCount > 0 && flatSum.toFloat() / flatCount.toFloat() > 0.5f
         }
+
+        processor.updateAccAndSynthGyro(x, y, z, gx, gy, gz, timestampNs, SAMPLING_INTERVAL_NS)
 
         if (!processor.az.isFull) {
             return false
@@ -101,7 +101,17 @@ class SamsungBackTapDetector(
             processor.nMinorPeaks = 0
 
             val sinceLastWindow = timestampNs - processor.lastWindowEndNs
-            if (minorPeaks < 2 && sinceLastWindow > MIN_WINDOW_GAP_NS) {
+            if (minorPeaks >= 2) {
+                backTapEvents.clear()
+                burstSuppressUntilNs = timestampNs + BURST_SUPPRESS_NS
+                onDiagLog?.invoke(
+                    "Samsung burst suppressed: minorPeaks=$minorPeaks suppressMs=${BURST_SUPPRESS_NS / 1_000_000L}"
+                )
+            } else if (timestampNs < burstSuppressUntilNs) {
+                onDiagLog?.invoke(
+                    "Samsung skipped: burstSuppressRemainMs=${(burstSuppressUntilNs - timestampNs) / 1_000_000L}"
+                )
+            } else if (sinceLastWindow > MIN_WINDOW_GAP_NS) {
                 evaluateCandidate(peakTimestampNs)
             } else {
                 onDiagLog?.invoke(
@@ -141,6 +151,25 @@ class SamsungBackTapDetector(
         if (maxAbsZ < profile.minWindowMaxAbsZ) {
             onDiagLog?.invoke(
                 "Samsung weak Z: az=${"%.3f".format(maxAbsZ)} reqZ=${"%.3f".format(profile.minWindowMaxAbsZ)}"
+            )
+            return
+        }
+
+        // Reject front-tap / button-press rebound: strong negative Z shock preceding the positive peak.
+        val peakIdx = FEATURE_WINDOW - RIGHT_COUNT_FRAMES - 1
+        var prePeakMinZ = 0f
+        for (i in (peakIdx - 8).coerceAtLeast(0) until peakIdx) {
+            val zVal = featureVector[i]
+            if (zVal < prePeakMinZ) prePeakMinZ = zVal
+        }
+        var peakPosZ = 0f
+        for (i in (peakIdx - 2).coerceAtLeast(0)..(peakIdx + 2).coerceAtMost(FEATURE_WINDOW - 1)) {
+            val zVal = featureVector[i]
+            if (zVal > peakPosZ) peakPosZ = zVal
+        }
+        if (prePeakMinZ < 0f && -prePeakMinZ >= peakPosZ * FRONT_TAP_REBOUND_RATIO) {
+            onDiagLog?.invoke(
+                "Samsung front-tap rebound rejected: preMinZ=${"%.3f".format(prePeakMinZ)} peakPosZ=${"%.3f".format(peakPosZ)}"
             )
             return
         }
@@ -199,7 +228,9 @@ class SamsungBackTapDetector(
         private var head = 0
         private var tail = 0
         private var elements = 0
-        private var meanSquare = 0.0f
+        private var sum = 0.0
+        private var sumSq = 0.0
+        private var opsSinceRecalc = 0
 
         var mean = 0.0f
             private set
@@ -218,6 +249,30 @@ class SamsungBackTapDetector(
 
         fun getValueAt(offset: Int): Float = data[(head + offset) % QUEUE_CAPACITY]
 
+        private fun recalcSums() {
+            var s = 0.0
+            var sq = 0.0
+            var idx = head
+            for (i in 0 until elements) {
+                val v = data[idx].toDouble()
+                s += v
+                sq += v * v
+                idx++
+                if (idx == QUEUE_CAPACITY) idx = 0
+            }
+            sum = s
+            sumSq = sq
+            opsSinceRecalc = 0
+        }
+
+        private fun updateStatsFromSums() {
+            val n = elements.toDouble()
+            val m = sum / n
+            val variance = (sumSq / n - m * m).coerceAtLeast(0.0)
+            mean = m.toFloat()
+            std = sqrt(variance).toFloat()
+        }
+
         fun dequeue(updateStats: Boolean = false) {
             if (elements == 0) return
             val value = data[head]
@@ -225,15 +280,16 @@ class SamsungBackTapDetector(
             elements--
             if (updateStats) {
                 if (elements == 0) {
+                    sum = 0.0
+                    sumSq = 0.0
+                    opsSinceRecalc = 0
                     mean = 0.0f
-                    meanSquare = 0.0f
                     std = 0.0f
                 } else {
-                    val m = (mean * (elements + 1).toFloat() - value) / elements.toFloat()
-                    val m2 = (meanSquare * (elements + 1).toFloat() - value * value) / elements.toFloat()
-                    mean = m
-                    meanSquare = m2
-                    std = sqrt((m2 - m * m).coerceAtLeast(0.0f).toDouble()).toFloat()
+                    val v = value.toDouble()
+                    sum -= v
+                    sumSq -= v * v
+                    updateStatsFromSums()
                 }
             }
         }
@@ -243,11 +299,14 @@ class SamsungBackTapDetector(
             tail = (tail + 1) % QUEUE_CAPACITY
             elements++
             if (updateStats) {
-                val m = (mean * (elements - 1).toFloat() + value) / elements.toFloat()
-                val m2 = (meanSquare * (elements - 1).toFloat() + value * value) / elements.toFloat()
-                mean = m
-                meanSquare = m2
-                std = sqrt((m2 - m * m).coerceAtLeast(0.0f).toDouble()).toFloat()
+                val v = value.toDouble()
+                sum += v
+                sumSq += v * v
+                opsSinceRecalc++
+                if (opsSinceRecalc >= STATS_RECALC_INTERVAL) {
+                    recalcSums()
+                }
+                updateStatsFromSums()
             }
         }
 
@@ -255,8 +314,10 @@ class SamsungBackTapDetector(
             head = 0
             tail = 0
             elements = 0
+            sum = 0.0
+            sumSq = 0.0
+            opsSinceRecalc = 0
             mean = 0.0f
-            meanSquare = 0.0f
             std = 0.0f
         }
     }
@@ -289,8 +350,6 @@ class SamsungBackTapDetector(
         var peakTimestampNs = 0L
 
         private var slope = 0.0
-        private var gotAcc = false
-        private var gotGyro = false
         private var syncTimeNs = 0L
 
         private val resampleAcc = Resample3C()
@@ -305,8 +364,6 @@ class SamsungBackTapDetector(
 
         fun reset() {
             syncTimeNs = 0L
-            gotAcc = false
-            gotGyro = false
             ax.reset()
             ay.reset()
             az.reset()
@@ -321,27 +378,20 @@ class SamsungBackTapDetector(
             peakTimestampNs = 0L
         }
 
-        fun updateData(type: Int, x: Float, y: Float, z: Float, timestampNs: Long, intervalNs: Long) {
-            when (type) {
-                Sensor.TYPE_ACCELEROMETER -> {
-                    gotAcc = true
-                    if (syncTimeNs == 0L) {
-                        resampleAcc.init(x, y, z, timestampNs, intervalNs)
-                    }
-                    if (!gotGyro) return
-                }
-                TYPE_SYNTH_GYRO -> {
-                    gotGyro = true
-                    if (syncTimeNs == 0L) {
-                        resampleGyro.init(x, y, z, timestampNs, intervalNs)
-                    }
-                    if (!gotAcc) return
-                }
-                else -> return
-            }
-
+        fun updateAccAndSynthGyro(
+            x: Float,
+            y: Float,
+            z: Float,
+            gxVal: Float,
+            gyVal: Float,
+            gzVal: Float,
+            timestampNs: Long,
+            intervalNs: Long
+        ) {
             if (syncTimeNs == 0L) {
                 syncTimeNs = timestampNs
+                resampleAcc.init(x, y, z, timestampNs, intervalNs)
+                resampleGyro.init(gxVal, gyVal, gzVal, timestampNs, intervalNs)
                 resampleAcc.setSyncTime(syncTimeNs)
                 resampleGyro.setSyncTime(syncTimeNs)
                 slopeAcc.init(resampleAcc.point)
@@ -352,16 +402,13 @@ class SamsungBackTapDetector(
                 return
             }
 
-            if (type == Sensor.TYPE_ACCELEROMETER) {
-                while (resampleAcc.update(x, y, z, timestampNs)) {
-                    processAccAndKeySignal()
-                    if (rightCount >= RIGHT_COUNT_FRAMES) {
-                        return
-                    }
-                }
-            } else {
-                while (resampleGyro.update(x, y, z, timestampNs)) {
+            while (resampleAcc.update(x, y, z, timestampNs)) {
+                if (resampleGyro.update(gxVal, gyVal, gzVal, timestampNs)) {
                     processGyro()
+                }
+                processAccAndKeySignal()
+                if (rightCount >= RIGHT_COUNT_FRAMES) {
+                    return
                 }
             }
         }
@@ -425,8 +472,8 @@ class SamsungBackTapDetector(
 
     companion object {
         const val TAP_CLASS_SAMSUNG = 0
-        private const val TYPE_SYNTH_GYRO = 4
         private const val QUEUE_CAPACITY = 400
+        private const val STATS_RECALC_INTERVAL = 400
         private const val FLAT_WINDOW_SIZE = 120
         private const val FLAT_ANGLE_DEG = 18
         private const val FEATURE_WINDOW = 48
@@ -437,21 +484,23 @@ class SamsungBackTapDetector(
         private const val MIN_WINDOW_GAP_NS = 120_000_000L
         private const val MIN_TIME_GAP_NS = 120_000_000L
         private const val MAX_TIME_GAP_NS = 500_000_000L
-        private const val MAX_TAP_AMPLITUDE_RATIO = 4.0f
+        private const val BURST_SUPPRESS_NS = 350_000_000L
+        private const val FRONT_TAP_REBOUND_RATIO = 0.85f
+        private const val MAX_TAP_AMPLITUDE_RATIO = 2.5f
         private const val RESUME_GAP_RESET_NS = 500_000_000L
 
         private val SAMSUNG_SENSITIVITY_PROFILES = arrayOf(
-            SamsungSensitivityProfile(0.42f, 0.65f, 4.5f, 0.92f, 1.35f),
-            SamsungSensitivityProfile(0.34f, 0.54f, 4.3f, 0.89f, 1.30f),
-            SamsungSensitivityProfile(0.27f, 0.44f, 4.1f, 0.85f, 1.25f),
-            SamsungSensitivityProfile(0.21f, 0.35f, 3.9f, 0.80f, 1.22f),
-            SamsungSensitivityProfile(0.16f, 0.28f, 3.7f, 0.75f, 1.20f),
-            SamsungSensitivityProfile(0.12f, 0.22f, 3.5f, 0.70f, 1.18f),
-            SamsungSensitivityProfile(0.095f, 0.17f, 3.3f, 0.63f, 1.15f),
-            SamsungSensitivityProfile(0.075f, 0.14f, 3.2f, 0.56f, 1.10f),
-            SamsungSensitivityProfile(0.060f, 0.11f, 3.1f, 0.50f, 1.05f),
-            SamsungSensitivityProfile(0.048f, 0.09f, 3.0f, 0.42f, 1.00f),
-            SamsungSensitivityProfile(0.038f, 0.07f, 2.8f, 0.35f, 1.00f)
+            SamsungSensitivityProfile(0.46f, 0.72f, 4.6f, 0.94f, 1.40f),
+            SamsungSensitivityProfile(0.38f, 0.62f, 4.4f, 0.91f, 1.37f),
+            SamsungSensitivityProfile(0.31f, 0.52f, 4.2f, 0.88f, 1.34f),
+            SamsungSensitivityProfile(0.25f, 0.44f, 4.0f, 0.85f, 1.31f),
+            SamsungSensitivityProfile(0.20f, 0.36f, 3.85f, 0.82f, 1.28f),
+            SamsungSensitivityProfile(0.16f, 0.30f, 3.7f, 0.78f, 1.25f),
+            SamsungSensitivityProfile(0.125f, 0.24f, 3.5f, 0.72f, 1.20f),
+            SamsungSensitivityProfile(0.095f, 0.19f, 3.35f, 0.65f, 1.15f),
+            SamsungSensitivityProfile(0.072f, 0.145f, 3.2f, 0.57f, 1.08f),
+            SamsungSensitivityProfile(0.055f, 0.11f, 3.05f, 0.48f, 1.02f),
+            SamsungSensitivityProfile(0.042f, 0.08f, 2.9f, 0.40f, 1.00f)
         )
 
         private fun resolveProfile(level: Int): SamsungSensitivityProfile {

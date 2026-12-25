@@ -390,6 +390,7 @@ data class AppSettings(
     val backTapPocketGate: Boolean = true,
     val backTapPauseOnLockScreen: Boolean = true,
     val backTapPauseInBatterySaver: Boolean = true,
+    val backTapPauseWithGamepad: Boolean = true,
     val backTapTableGate: Boolean = true,
     val backTapLowPowerDelegate: Boolean = false,
     val backTapDisabledPackages: Set<String> = emptySet(),

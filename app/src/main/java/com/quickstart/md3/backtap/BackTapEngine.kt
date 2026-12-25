@@ -9,6 +9,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.input.InputManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -16,6 +17,7 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
 import androidx.core.content.ContextCompat
 import com.quickstart.md3.BuildConfig
 import com.quickstart.md3.data.AppSettings
@@ -33,6 +35,7 @@ enum class BackTapStatus(val label: String) {
     PAUSED_SCREEN_OFF("已休眠 · 息屏零耗电"),
     PAUSED_LOCKED("已暂停 · 锁屏保护中"),
     PAUSED_BATTERY_SAVER("已暂停 · 系统省电模式"),
+    PAUSED_GAMEPAD("已暂停 · 已连接手柄"),
     UNSUPPORTED("当前设备缺少加速度计或陀螺仪")
 }
 
@@ -54,6 +57,7 @@ class BackTapEngine(
     private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val keyguardManager = appContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+    private val inputManager = appContext.getSystemService(Context.INPUT_SERVICE) as? InputManager
 
     private val accelerometer: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val gyroscope: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
@@ -79,6 +83,7 @@ class BackTapEngine(
     private var isListening = false
     private var lastTriggerElapsedMs = 0L
     private var receiverRegistered = false
+    private var inputListenerRegistered = false
     private var destroyed = false
 
     private val lockPollRunnable = Runnable {
@@ -126,13 +131,35 @@ class BackTapEngine(
         }
     }
 
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) {
+            if (destroyed) return
+            diag { "InputDevice added: id=$deviceId gamepad=${isGamepadConnected()}" }
+            evaluateStateLocked(forceResubscribe = false)
+        }
+
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            if (destroyed) return
+            diag { "InputDevice removed: id=$deviceId gamepad=${isGamepadConnected()}" }
+            evaluateStateLocked(forceResubscribe = false)
+        }
+
+        override fun onInputDeviceChanged(deviceId: Int) {
+            if (destroyed) return
+            diag { "InputDevice changed: id=$deviceId gamepad=${isGamepadConnected()}" }
+            evaluateStateLocked(forceResubscribe = false)
+        }
+    }
+
     fun updateConfig(settings: AppSettings) {
         if (destroyed) return
         currentSettings = settings
         if (settings.backTapEnabled) {
             ensureReceiverRegistered()
+            ensureInputListenerRegistered()
         } else {
             unregisterReceiverIfNeeded()
+            unregisterInputListenerIfNeeded()
         }
 
         sensorHandler.post {
@@ -197,6 +224,7 @@ class BackTapEngine(
         if (destroyed) return
         destroyed = true
         unregisterReceiverIfNeeded()
+        unregisterInputListenerIfNeeded()
         sensorHandler.post {
             cancelLockPollLocked()
             sensorHandler.removeCallbacks(userPresentRecheckRunnable)
@@ -243,6 +271,11 @@ class BackTapEngine(
         if (s.backTapPauseInBatterySaver && powerManager.isPowerSaveMode) {
             stopListeningLocked()
             publishStatus(BackTapStatus.PAUSED_BATTERY_SAVER)
+            return
+        }
+        if (s.backTapPauseWithGamepad && isGamepadConnected()) {
+            stopListeningLocked()
+            publishStatus(BackTapStatus.PAUSED_GAMEPAD)
             return
         }
 
@@ -421,6 +454,36 @@ class BackTapEngine(
         }
     }
 
+    private fun isGamepadConnected(): Boolean {
+        val im = inputManager ?: return false
+        return try {
+            im.inputDeviceIds.any { id ->
+                val device = InputDevice.getDevice(id)
+                device != null &&
+                    !device.isVirtual &&
+                    (device.supportsSource(InputDevice.SOURCE_GAMEPAD) ||
+                        device.supportsSource(InputDevice.SOURCE_JOYSTICK))
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun ensureInputListenerRegistered() {
+        if (inputListenerRegistered) return
+        val im = inputManager ?: return
+        runCatching {
+            im.registerInputDeviceListener(inputDeviceListener, sensorHandler)
+            inputListenerRegistered = true
+        }
+    }
+
+    private fun unregisterInputListenerIfNeeded() {
+        if (!inputListenerRegistered) return
+        runCatching { inputManager?.unregisterInputDeviceListener(inputDeviceListener) }
+        inputListenerRegistered = false
+    }
+
     private fun ensureReceiverRegistered() {
         if (receiverRegistered) return
         val filter = IntentFilter().apply {
@@ -466,7 +529,7 @@ class BackTapEngine(
         private const val FALLBACK_SAMPLING_PERIOD_US = 5000
         private const val FIFO_BATCH_LATENCY_US = 0
         private const val TRIGGER_COOLDOWN_MS = 800L
-        private const val PROXIMITY_TIMEOUT_MS = 30L
+        private const val PROXIMITY_TIMEOUT_MS = 90L
         private const val LOCK_POLL_INTERVAL_MS = 1000L
         private const val USER_PRESENT_RECHECK_MS = 300L
 
